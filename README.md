@@ -100,7 +100,7 @@ scoop install sap-odata-explorer   # Desktop app (portable)
 
 ### Build from source (Linux, macOS, or if you prefer)
 
-**Prerequisites:** Rust 1.88+ for the CLI, 1.90+ for the desktop app ([rustup.rs](https://rustup.rs)), and Node.js 20+ for the desktop app frontend build. On Linux, also the packages listed under **Cargo** above.
+**Prerequisites:** Rust 1.88+ for the CLI, 1.92+ for the desktop app ([rustup.rs](https://rustup.rs)), and Node.js 20+ for the desktop app frontend build. On Linux, also the packages listed under **Cargo** above.
 
 ```bash
 git clone https://github.com/kts982/sap-odata-explorer.git
