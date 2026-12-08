@@ -772,17 +772,17 @@ pub fn response_hint(
             // that carries no message.
             if let Some(name) = segment_named_not_found(url, body) {
                 return Some(format!(
-                    "The service has nothing named '{name}'. `entities -s <svc>` lists its entity sets."
+                    "The service has nothing named '{name}'. `-s <svc> entities` lists its entity sets."
                 ));
             }
         } else if path.contains("/sap/opu/odata4") {
             return Some(
-                "V4 OData lookup failed. The service path may be wrong, the entity set may not exist on this service (`entities -s <svc>` lists valid sets), or the V4 catalog SICF node may be unpublished on this system — try pasting the full /sap/opu/odata4/<vendor>/<svc>/<version>/ path instead of the short name. Use `services` to list what's exposed."
+                "V4 OData lookup failed. The service path may be wrong, the entity set may not exist on this service (`-s <svc> entities` lists valid sets), or the V4 catalog SICF node may be unpublished on this system — try pasting the full /sap/opu/odata4/<vendor>/<svc>/<version>/ path instead of the short name. Use `services` to list what's exposed."
                     .to_string(),
             );
         } else if path.contains("/sap/opu/odata") || path.contains("/$metadata") {
             return Some(
-                "The OData service path may be wrong, inactive, or not registered in /IWFND/MAINT_SERVICE. If the service exists, the entity set name may not — use `entities -s <svc>` to list valid sets."
+                "The OData service path may be wrong, inactive, or not registered in /IWFND/MAINT_SERVICE. If the service exists, the entity set name may not — use `-s <svc> entities` to list valid sets."
                     .to_string(),
             );
         }
@@ -1142,7 +1142,7 @@ mod tests {
         .expect("expected a hint");
         assert!(h.contains("V4"));
         assert!(h.contains("SICF"));
-        assert!(h.contains("entities -s"));
+        assert!(h.contains("-s <svc> entities"));
     }
 
     #[test]
@@ -1156,7 +1156,7 @@ mod tests {
         )
         .expect("expected a hint");
         assert!(
-            h.contains("entities -s"),
+            h.contains("-s <svc> entities"),
             "expected entity-set listing pointer, got: {h}"
         );
     }
@@ -1363,7 +1363,7 @@ mod tests {
             // SAP answered for the service: no guess about its path.
             assert!(!msg.contains("may be wrong"), "{msg}");
             assert!(!msg.contains("SICF"), "{msg}");
-            assert!(!msg.contains("entities -s"), "{msg}");
+            assert!(!msg.contains("<svc> entities"), "{msg}");
         }
     }
 
@@ -1405,7 +1405,7 @@ mod tests {
         ] {
             let h = hint_404(url, body).expect("expected a hint");
             assert!(h.contains("'NoSuchSet'"), "{h}");
-            assert!(h.contains("entities -s"), "{h}");
+            assert!(h.contains("-s <svc> entities"), "{h}");
             assert!(!h.contains("SICF"), "{h}");
         }
     }
@@ -1423,7 +1423,7 @@ mod tests {
         .expect("expected the message pointer");
         assert!(h.contains("/IWBEP/CM_MGW_RT/020"), "{h}");
         assert!(h.contains("SE91"), "{h}");
-        assert!(!h.contains("entities -s"), "{h}");
+        assert!(!h.contains("<svc> entities"), "{h}");
     }
 
     #[test]
