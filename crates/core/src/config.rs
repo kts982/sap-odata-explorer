@@ -635,39 +635,7 @@ pub fn resolve_connection(
         });
     }
 
-    let password = if let Some(ref pw) = profile.password {
-        pw.clone()
-    } else {
-        match try_get_password_from_keyring(profile_name, &profile.username) {
-            Ok(Some(pw)) => pw,
-            Ok(None) => anyhow::bail!(
-                "no password found for profile '{}' (user: {}). \
-                 Use 'sap-odata profile add' to set one, or set SAP_PASSWORD env var.",
-                profile_name,
-                profile.username
-            ),
-            // Distinct messaging for read failures: re-adding the profile
-            // wouldn't help if the OS credential store itself is unreachable.
-            Err(KeyringReadError::Locked(msg)) => anyhow::bail!(
-                "cannot read keyring for profile '{}': {}. \
-                 Unlock your OS credential store (e.g. sign in to the keychain / Credential Manager) and retry.",
-                profile_name,
-                msg
-            ),
-            Err(KeyringReadError::Corrupt(msg)) => anyhow::bail!(
-                "stored password for profile '{}' is corrupt: {}. \
-                 Re-save the password with 'sap-odata profile add' to overwrite it.",
-                profile_name,
-                msg
-            ),
-            Err(KeyringReadError::Backend(msg)) => anyhow::bail!(
-                "keyring backend error for profile '{}': {}. \
-                 Check the OS credential store status; this is not a missing-password issue.",
-                profile_name,
-                msg
-            ),
-        }
-    };
+    let password = saved_password(profile_name, profile)?;
 
     Ok(SapConnection {
         base_url: profile.base_url.clone(),
@@ -680,6 +648,47 @@ pub fn resolve_connection(
         insecure_tls: profile.insecure_tls,
         sso_delegate: false,
     })
+}
+
+/// The password saved for a basic-auth profile: plaintext in the config file
+/// first, then the OS keyring.
+///
+/// Separate from [`resolve_connection`] so a caller that was given a password
+/// another way (`--password`, `SAP_PASSWORD`) never asks for the saved one,
+/// and so does not fail when nothing is stored or the keyring cannot be read.
+pub fn saved_password(profile_name: &str, profile: &ConnectionProfile) -> anyhow::Result<String> {
+    if let Some(ref pw) = profile.password {
+        return Ok(pw.clone());
+    }
+    match try_get_password_from_keyring(profile_name, &profile.username) {
+        Ok(Some(pw)) => Ok(pw),
+        Ok(None) => anyhow::bail!(
+            "no password found for profile '{}' (user: {}). \
+             Use 'sap-odata profile add' to set one, or set SAP_PASSWORD env var.",
+            profile_name,
+            profile.username
+        ),
+        // Distinct messaging for read failures: re-adding the profile
+        // wouldn't help if the OS credential store itself is unreachable.
+        Err(KeyringReadError::Locked(msg)) => anyhow::bail!(
+            "cannot read keyring for profile '{}': {}. \
+             Unlock your OS credential store (e.g. sign in to the keychain / Credential Manager) and retry.",
+            profile_name,
+            msg
+        ),
+        Err(KeyringReadError::Corrupt(msg)) => anyhow::bail!(
+            "stored password for profile '{}' is corrupt: {}. \
+             Re-save the password with 'sap-odata profile add' to overwrite it.",
+            profile_name,
+            msg
+        ),
+        Err(KeyringReadError::Backend(msg)) => anyhow::bail!(
+            "keyring backend error for profile '{}': {}. \
+             Check the OS credential store status; this is not a missing-password issue.",
+            profile_name,
+            msg
+        ),
+    }
 }
 
 /// Initialize a portable config next to the executable.

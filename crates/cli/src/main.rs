@@ -910,6 +910,12 @@ fn emit_http_trace_entry(entry: &HttpTraceEntry) {
     }
 }
 
+/// Reads the password saved for the profile's own user. Called only when
+/// that is the password to send, so a profile with nothing stored (or a
+/// keyring that cannot be read) still works with `--password` /
+/// `SAP_PASSWORD`.
+type SavedPassword<'a> = &'a dyn Fn() -> Result<String>;
+
 /// Basic-auth username and password: `--user` / `--password` (or
 /// `SAP_USER` / `SAP_PASSWORD`) override the profile's.
 ///
@@ -921,7 +927,7 @@ fn emit_http_trace_entry(entry: &HttpTraceEntry) {
 fn basic_credentials(
     cli_user: Option<&str>,
     cli_password: Option<&str>,
-    profile: Option<(&str, &str)>,
+    profile: Option<(&str, SavedPassword<'_>)>,
 ) -> Result<(String, String)> {
     let username = cli_user
         .or(profile.map(|(user, _)| user))
@@ -934,8 +940,8 @@ fn basic_credentials(
         return Ok((username, password.to_string()));
     }
     match profile {
-        Some((profile_user, password)) if profile_user.eq_ignore_ascii_case(&username) => {
-            Ok((username, password.to_string()))
+        Some((profile_user, saved_password)) if profile_user.eq_ignore_ascii_case(&username) => {
+            Ok((username, saved_password()?))
         }
         Some((profile_user, _)) => anyhow::bail!(
             "no password for user '{username}'. The profile's saved password is for '{profile_user}' and is not sent for another user. Use --password or SAP_PASSWORD env."
@@ -950,33 +956,37 @@ fn basic_credentials(
 /// Priority: CLI flags > env vars > profile.
 fn resolve_connection(cli: &Cli) -> Result<SapConnection> {
     // If a profile is specified, load it as the base
-    let (profile_conn, profile_name) = if let Some(ref name) = cli.profile {
-        let (cfg, _) = config::load_config().context("failed to load config")?;
-        let profile = cfg.connections.get(name).ok_or_else(|| {
-            anyhow::anyhow!(
-                "profile '{}' not found. Run 'sap-odata profile list' to see available profiles.",
-                name
-            )
-        })?;
-        if profile.environment.as_deref() == Some("PRD") {
-            eprintln!("  \u{26a0} '{name}' is a production (PRD) system");
-        }
-        let conn = config::resolve_connection(name, profile)
-            .with_context(|| format!("failed to resolve profile '{name}'"))?;
-        (Some(conn), Some(name.clone()))
-    } else {
-        (None, None)
+    let Some(name) = cli.profile.as_deref() else {
+        return connection_from(cli, None);
     };
+    let (cfg, _) = config::load_config().context("failed to load config")?;
+    let profile = cfg.connections.get(name).ok_or_else(|| {
+        anyhow::anyhow!(
+            "profile '{}' not found. Run 'sap-odata profile list' to see available profiles.",
+            name
+        )
+    })?;
+    if profile.environment.as_deref() == Some("PRD") {
+        eprintln!("  \u{26a0} '{name}' is a production (PRD) system");
+    }
+    connection_from(cli, Some((name, profile)))
+}
 
-    // Build final connection, CLI/env overriding profile
+/// Build the final connection, CLI/env overriding the profile (when one was
+/// named). The profile's saved password is not looked up here: see
+/// [`SavedPassword`].
+fn connection_from(
+    cli: &Cli,
+    profile: Option<(&str, &ConnectionProfile)>,
+) -> Result<SapConnection> {
     let base_url = cli
         .url
         .clone()
-        .or_else(|| profile_conn.as_ref().map(|c| c.base_url.clone()))
+        .or_else(|| profile.map(|(_, p)| p.base_url.clone()))
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "no SAP URL specified. Use --url, SAP_BASE_URL env, or --profile.{}",
-                if profile_name.is_none() {
+                if profile.is_none() {
                     " Run 'sap-odata profile list' to see saved profiles."
                 } else {
                     ""
@@ -987,42 +997,50 @@ fn resolve_connection(cli: &Cli) -> Result<SapConnection> {
     let client = cli
         .client
         .clone()
-        .or_else(|| profile_conn.as_ref().map(|c| c.client.clone()))
+        .or_else(|| profile.map(|(_, p)| p.client.clone()))
         .unwrap_or_else(|| "100".to_string());
 
     let language = cli
         .language
         .clone()
-        .or_else(|| profile_conn.as_ref().map(|c| c.language.clone()))
+        .or_else(|| profile.map(|(_, p)| p.language.clone()))
         .unwrap_or_else(|| "EN".to_string());
 
-    // Check if profile uses a non-password auth mode
-    let uses_non_basic_auth = profile_conn
-        .as_ref()
-        .is_some_and(|c| matches!(&c.auth, AuthConfig::Sso | AuthConfig::Browser));
+    let insecure_tls = profile.is_some_and(|(_, p)| p.insecure_tls);
 
-    let insecure_tls = profile_conn.as_ref().is_some_and(|c| c.insecure_tls);
-
-    if uses_non_basic_auth && cli.user.is_none() && cli.password.is_none() {
-        let auth = profile_conn
-            .as_ref()
-            .map(|c| c.auth.clone())
-            .unwrap_or(AuthConfig::Sso);
-        let sso_delegate = profile_conn.as_ref().is_some_and(|c| c.sso_delegate);
+    // A profile with a non-password auth mode keeps it, unless --user or
+    // --password asks for a basic logon instead.
+    let (sso_profile, basic_profile) = match profile {
+        Some((name, p)) if p.sso || p.browser_sso => (Some((name, p)), None),
+        other => (None, other),
+    };
+    if let Some((name, p)) = sso_profile
+        && cli.user.is_none()
+        && cli.password.is_none()
+    {
+        let conn = config::resolve_connection(name, p)
+            .with_context(|| format!("failed to resolve profile '{name}'"))?;
         return Ok(SapConnection {
             base_url,
             client,
             language,
-            auth,
+            auth: conn.auth,
             insecure_tls,
-            sso_delegate,
+            sso_delegate: conn.sso_delegate,
         });
     }
 
-    let profile_basic = profile_conn.as_ref().and_then(|c| match &c.auth {
-        AuthConfig::Basic { username, password } => Some((username.as_str(), password.as_str())),
-        AuthConfig::Sso | AuthConfig::Browser => None,
-    });
+    let read_saved;
+    let profile_basic: Option<(&str, SavedPassword<'_>)> = match basic_profile {
+        Some((name, p)) => {
+            read_saved = move || {
+                config::saved_password(name, p)
+                    .with_context(|| format!("failed to resolve profile '{name}'"))
+            };
+            Some((p.username.as_str(), &read_saved))
+        }
+        None => None,
+    };
     let (username, password) =
         basic_credentials(cli.user.as_deref(), cli.password.as_deref(), profile_basic)?;
 
@@ -3332,10 +3350,25 @@ mod tests {
         r.unwrap()
     }
 
+    /// The profile's saved password, as `config::saved_password` returns it.
+    fn saved() -> Result<String> {
+        Ok("dev-pw".to_string())
+    }
+
+    /// A profile with nothing stored, or a keyring that cannot be read.
+    fn nothing_saved() -> Result<String> {
+        anyhow::bail!("no password found for profile 'DEV' (user: DEVELOPER)")
+    }
+
+    /// For the cases that must not look the saved password up at all.
+    fn must_not_be_read() -> Result<String> {
+        panic!("the profile's saved password must not be read here")
+    }
+
     #[test]
     fn basic_credentials_default_to_the_profile() {
         assert_eq!(
-            creds(basic_credentials(None, None, Some(("DEVELOPER", "dev-pw")))),
+            creds(basic_credentials(None, None, Some(("DEVELOPER", &saved)))),
             ("DEVELOPER".into(), "dev-pw".into())
         );
     }
@@ -3346,7 +3379,7 @@ mod tests {
             creds(basic_credentials(
                 Some("BIZUSER"),
                 Some("biz-pw"),
-                Some(("DEVELOPER", "dev-pw"))
+                Some(("DEVELOPER", &saved))
             )),
             ("BIZUSER".into(), "biz-pw".into())
         );
@@ -3354,7 +3387,7 @@ mod tests {
             creds(basic_credentials(
                 None,
                 Some("new-pw"),
-                Some(("DEVELOPER", "dev-pw"))
+                Some(("DEVELOPER", &saved))
             )),
             ("DEVELOPER".into(), "new-pw".into())
         );
@@ -3364,7 +3397,7 @@ mod tests {
     /// each such run would be a failed logon for that user.
     #[test]
     fn basic_credentials_never_send_the_profile_password_for_another_user() {
-        let err = basic_credentials(Some("BIZUSER"), None, Some(("DEVELOPER", "dev-pw")))
+        let err = basic_credentials(Some("BIZUSER"), None, Some(("DEVELOPER", &saved)))
             .unwrap_err()
             .to_string();
         assert!(err.contains("BIZUSER"), "{err}");
@@ -3379,7 +3412,7 @@ mod tests {
             creds(basic_credentials(
                 Some("developer"),
                 None,
-                Some(("DEVELOPER", "dev-pw"))
+                Some(("DEVELOPER", &saved))
             )),
             ("developer".into(), "dev-pw".into())
         );
@@ -3389,6 +3422,51 @@ mod tests {
     fn basic_credentials_without_profile_need_both_flags() {
         assert!(basic_credentials(Some("BIZUSER"), None, None).is_err());
         assert!(basic_credentials(None, Some("pw"), None).is_err());
+    }
+
+    /// `--password` / `SAP_PASSWORD` stand in for a saved password: a profile
+    /// with nothing stored, or an unreadable keyring, must not get in the way.
+    #[test]
+    fn basic_credentials_given_password_needs_no_saved_one() {
+        assert_eq!(
+            creds(basic_credentials(
+                None,
+                Some("given-pw"),
+                Some(("DEVELOPER", &must_not_be_read))
+            )),
+            ("DEVELOPER".into(), "given-pw".into())
+        );
+        assert_eq!(
+            creds(basic_credentials(
+                Some("BIZUSER"),
+                Some("biz-pw"),
+                Some(("DEVELOPER", &must_not_be_read))
+            )),
+            ("BIZUSER".into(), "biz-pw".into())
+        );
+    }
+
+    /// Another user without a password is refused before the keyring is
+    /// asked for a password that would not be sent anyway.
+    #[test]
+    fn basic_credentials_another_user_does_not_read_the_saved_password() {
+        let err = basic_credentials(
+            Some("BIZUSER"),
+            None,
+            Some(("DEVELOPER", &must_not_be_read)),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.starts_with("no password for user 'BIZUSER'"), "{err}");
+    }
+
+    /// With no password given, a missing saved one is still the error.
+    #[test]
+    fn basic_credentials_report_a_missing_saved_password() {
+        let err = basic_credentials(None, None, Some(("DEVELOPER", &nothing_saved)))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no password found for profile"), "{err}");
     }
 
     /// The embedded skill is a copy of the repo's canonical one. When this
