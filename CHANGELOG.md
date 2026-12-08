@@ -15,6 +15,10 @@ All notable changes to this project are documented here. Format loosely follows 
 
 - **The 401 hint no longer names the profile for another user's logon.** With `--user BIZ_USER` a refused logon still said to check "the profile's user, password and client", although neither the profile's user nor its password was sent. The hint now says to check the user, password and client, and that the user is not locked in that client.
 
+### Dependencies
+
+- serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). SAP's JSON responses are parsed with it.
+
 ## [0.2.2] — 2026-11-16
 
 The desktop app can read one entity by key, and three fixes that came out of the first user reports: the Windows proxy setup script (PAC) is honoured, a 404 shows SAP's own message instead of "service not found", and `--user` no longer sends the profile's password for another user. `connections.toml`, the offline library and keyring entries are unchanged. Binaries remain unsigned.
