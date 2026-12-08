@@ -590,7 +590,7 @@ async fn main() -> Result<()> {
 
     // Handle commands that don't need a SAP connection
     if let Commands::Profile { action } = &cli.command {
-        return handle_profile_command(action, cli.json).await;
+        return handle_profile_command(action, &cli).await;
     }
     if let Commands::Alias { action } = &cli.command {
         return handle_alias_command(action, cli.profile.as_deref(), cli.json);
@@ -1467,7 +1467,8 @@ fn cmd_skill(save: Option<&std::path::Path>) -> Result<()> {
     Ok(())
 }
 
-async fn handle_profile_command(action: &ProfileAction, json: bool) -> Result<()> {
+async fn handle_profile_command(action: &ProfileAction, cli: &Cli) -> Result<()> {
+    let json = cli.json;
     match action {
         ProfileAction::List => cmd_profile_list(json),
         ProfileAction::Add {
@@ -1496,7 +1497,7 @@ async fn handle_profile_command(action: &ProfileAction, json: bool) -> Result<()
             environment.as_deref(),
         ),
         ProfileAction::Remove { name } => cmd_profile_remove(name),
-        ProfileAction::Test { name } => cmd_profile_test(name).await,
+        ProfileAction::Test { name } => cmd_profile_test(cli, name).await,
         ProfileAction::Where => cmd_profile_where(json),
     }
 }
@@ -1836,18 +1837,26 @@ fn cmd_profile_remove(name: &str) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_profile_test(name: &str) -> Result<()> {
+/// Test the logon of a profile. Global flags and env vars override the
+/// profile as for every other command, so `--password` / `SAP_PASSWORD`
+/// stand in for a password that is not stored, and the test tells what a
+/// command with `-p <name>` would get in the same environment.
+async fn cmd_profile_test(cli: &Cli, name: &str) -> Result<()> {
     let (cfg, _) = config::load_config().context("failed to load config")?;
     let profile = cfg
         .connections
         .get(name)
         .ok_or_else(|| anyhow::anyhow!("profile '{}' not found", name))?;
 
-    let connection = config::resolve_connection(name, profile)
-        .with_context(|| format!("failed to resolve profile '{name}'"))?;
+    let connection = connection_from(cli, Some((name, profile)))?;
 
+    // Name the user: with an override it is not the profile's.
+    let as_user = match &connection.auth {
+        AuthConfig::Basic { username, .. } => format!(" as {username}"),
+        AuthConfig::Sso | AuthConfig::Browser => String::new(),
+    };
     println!(
-        "  Testing connection to {} (client {})...",
+        "  Testing connection to {} (client {}){as_user}...",
         connection.base_url, connection.client
     );
 

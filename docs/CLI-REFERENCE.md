@@ -191,11 +191,16 @@ Removes the profile from `connections.toml`. Also clears the profile's keyring p
 
 #### `profile test`
 
-Runs the connection probe against `/sap/opu/odata/IWFND/CATALOGSERVICE;v=2` using the profile's credentials. Useful after creating the profile.
+Runs the connection probe against `/sap/opu/odata/IWFND/CATALOGSERVICE;v=2` using the profile's credentials, and prints the user it logs on as. Useful after creating the profile.
 
 ```bash
 sap-odata profile test DEV
+
+# A profile without a stored password
+SAP_PASSWORD='***' sap-odata profile test DEV
 ```
+
+The global flags and environment variables override the profile here as for any other command (`--password`, `--user`, `--client`, ...; they go before `profile`). So the test shows what a command with `-p DEV` gets in the same environment, and a `SAP_PASSWORD` that is set is the password it sends.
 
 #### `profile where`
 
