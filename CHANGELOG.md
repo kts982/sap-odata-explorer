@@ -14,6 +14,7 @@ All notable changes to this project are documented here. Format loosely follows 
 ### Fixes
 
 - **The 401 hint no longer names the profile for another user's logon.** With `--user BIZ_USER` a refused logon still said to check "the profile's user, password and client", although neither the profile's user nor its password was sent. The hint now says to check the user, password and client, and that the user is not locked in that client.
+- **Three 404 hints named a command that does not run.** They said `entities -s <svc>`, which clap rejects: `-s` goes before the subcommand. The hints now say `-s <svc> entities`.
 
 ### Dependencies
 
