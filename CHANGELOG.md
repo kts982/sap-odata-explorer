@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [0.3.0] — 2026-12-08
+
+The desktop app can run a tab's data requests as another user. The CLI stops at the first refused logon and takes a given password for a profile without a saved one, and the agent skill was rewritten against the CLI. `connections.toml` gains one optional key, `run_as_users`: 0.2.2 and older read such a file, but drop the key when they save it, so the remembered "Run as" users have to be entered again. The offline library and existing keyring entries are unchanged. Binaries remain unsigned.
 
 ### Added
 
@@ -27,6 +29,10 @@ All notable changes to this project are documented here. Format loosely follows 
 ### Dependencies
 
 - serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). SAP's JSON responses are parsed with it.
+- Tauri 2.13.0 / `@tauri-apps/api` 2.13.0 and Tailwind 4.3.5. Building the desktop app from source now needs Rust 1.92 (was 1.90); the CLI and the core crate still build on 1.88.
+- url 2.5.9 (RUSTSEC-2026-0592, a stack overflow in `Url::origin()` on nested `blob:` URLs). The only call here is the proxy lookup on the profile's base URL, not on a URL from a server response.
+- cookie 0.18.3 (RUSTSEC-2026-0594). The advisory is about `PrivateJar`, which this workspace does not compile in.
+- toml 1.2, clap 4.6.10 and the other semver-compatible updates. `connections.toml` is written byte-for-byte as 0.2.2 wrote it.
 
 ## [0.2.2] — 2026-11-16
 

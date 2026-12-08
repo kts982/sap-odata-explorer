@@ -1,6 +1,6 @@
 [package]
 name = "sap-odata-explorer-app"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 # Tauri 2.13 requires 1.92.
 rust-version = "1.92"
