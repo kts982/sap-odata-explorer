@@ -91,7 +91,7 @@ For commands that need `--service`, the CLI resolves the value in this order:
 
 1. **Service path** — a value starting with `/sap/` is used as-is (e.g., `-s /sap/opu/odata/sap/API_BUSINESS_PARTNER`). Namespaced technical names such as `/IWBEP/TEA` also start with `/` but are resolved by the next two steps.
 2. **Alias** — if the value matches an alias on the active profile (see [`alias add`](#alias)), the alias target is used.
-3. **Catalog lookup** — otherwise the CLI queries the SAP Gateway catalog (`/IWFND/CATALOGSERVICE;v=2`) and resolves by technical name, e.g. `-s API_BUSINESS_PARTNER`.
+3. **Catalog lookup** — otherwise the CLI looks the technical name up in the SAP Gateway catalogs, V2 (`/IWFND/CATALOGSERVICE;v=2`) first and then V4, e.g. `-s API_BUSINESS_PARTNER`. If SAP refuses the logon (401), the lookup ends there with `authentication failed: …`: the other catalog is not asked with the same credentials.
 
 Aliases are scoped per profile, so the same short name (`bp`, `so`) can point at different services on DEV vs QAS vs PRD.
 
@@ -258,6 +258,8 @@ sap-odata -p DEV services --v4 --top 20
 # JSON for piping
 sap-odata -p DEV services -f sales --json | jq -r '.[].technical_name'
 ```
+
+`services` reads the V2 catalog and then the V4 catalog. A catalog that does not answer is a `Warning:` on stderr, and what the other one returned is still listed. A refused logon (401) ends the command after that one request with `authentication failed: …`: the other catalog would refuse the same credentials, and SAP locks a user after a few failed logons.
 
 ### `entities`
 

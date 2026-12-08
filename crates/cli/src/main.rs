@@ -1075,6 +1075,9 @@ async fn resolve_service_path(cli: &Cli, sap_client: &SapClient) -> Result<Optio
             eprintln!("  Resolved '{}' -> {}", raw, path);
             Ok(Some(path))
         }
+        // A refused logon is not a naming problem. Report it as it is: the
+        // "use a full path" advice below would only send the logon again.
+        Err(e @ sap_odata_core::error::ODataError::AuthFailed(_)) => Err(e.into()),
         Err(e) => Err(anyhow::anyhow!(
             "could not resolve service '{}': {}. Use a full path starting with / or add an alias.",
             raw,
@@ -1984,9 +1987,9 @@ async fn cmd_services(
     top: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let result = sap_odata_core::catalog::fetch_service_catalog(client)
-        .await
-        .context("failed to fetch service catalog")?;
+    // The only error here is a refused logon (everything else comes back
+    // as a warning), and that reads best as it is.
+    let result = sap_odata_core::catalog::fetch_service_catalog(client).await?;
 
     // Nothing listed and at least one catalog failed (401, expired
     // session, DNS, 403 …): that is an error, not "no services". Same

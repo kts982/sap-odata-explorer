@@ -27,9 +27,23 @@ pub struct CatalogResult {
     pub warnings: Vec<String>,
 }
 
+/// Whether a catalog request failed because the logon was refused (a 401, or
+/// a sign-in that did not complete).
+///
+/// The other catalog would get the same credentials and the same answer, so a
+/// lookup stops here instead of asking it: SAP counts every refused password
+/// logon and locks the user after a few (`login/fails_to_user_lock`). One
+/// command must not spend two of them.
+fn is_refused_logon(e: &ODataError) -> bool {
+    matches!(e, ODataError::AuthFailed(_))
+}
+
 /// Fetch the list of all available OData services (V2 + V4) from the SAP Gateway catalogs.
 /// Deduplicates by technical name (keeps the entry with a URL if one has it).
 /// Returns warnings for catalog-level failures instead of silently swallowing them.
+///
+/// A refused logon on the V2 catalog is returned as the error it is, and the
+/// V4 catalog is not asked: see [`is_refused_logon`].
 pub async fn fetch_service_catalog(client: &SapClient) -> Result<CatalogResult, ODataError> {
     let mut entries = Vec::new();
     let mut warnings = Vec::new();
@@ -37,6 +51,7 @@ pub async fn fetch_service_catalog(client: &SapClient) -> Result<CatalogResult, 
     // Fetch V2 catalog
     match fetch_v2_catalog(client).await {
         Ok(v2) => entries.extend(v2),
+        Err(e) if is_refused_logon(&e) => return Err(e),
         Err(e) => {
             let msg = format!("V2 catalog: {e}");
             debug!("{msg}");
@@ -211,6 +226,9 @@ pub async fn resolve_v4_service_url(
 
 /// Resolve a service name to its full URL path by searching both V2 and V4 catalogs.
 /// Returns the service URL if found.
+///
+/// A refused logon ends the lookup and is returned as it is, not folded into
+/// "service not found": see [`is_refused_logon`].
 pub async fn resolve_service_by_name(client: &SapClient, name: &str) -> Result<String, ODataError> {
     let name_lower = name.to_lowercase();
     let mut errors = Vec::new();
@@ -228,6 +246,7 @@ pub async fn resolve_service_by_name(client: &SapClient, name: &str) -> Result<S
                 }
             }
         }
+        Err(e) if is_refused_logon(&e) => return Err(e),
         Err(e) => {
             debug!("V2 catalog fetch failed during resolve: {e}");
             errors.push(format!("V2: {e}"));
@@ -259,6 +278,7 @@ pub async fn resolve_service_by_name(client: &SapClient, name: &str) -> Result<S
                 }
             }
         }
+        Err(e) if is_refused_logon(&e) => return Err(e),
         Err(e) => {
             debug!("V4 catalog fetch failed during resolve: {e}");
             errors.push(format!("V4: {e}"));
