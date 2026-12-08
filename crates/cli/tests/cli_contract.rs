@@ -707,3 +707,83 @@ fn service_name_lookup_stops_after_one_refused_logon() {
     assert!(!err.contains("Use a full path"), "{err}");
     assert_eq!(server.requests(), 1, "{err}");
 }
+
+// ── a profile without a saved password ──
+//
+// `profile add` without `--password` says "pass --password, or set
+// SAP_PASSWORD when running commands". A given password must then be all
+// that is needed: the saved one is not looked up (so these cases do not
+// reach the OS keyring either).
+
+const NO_PASSWORD_PROFILE: &str = "ZZ_CONTRACT_NOPW_5D21";
+
+fn write_profile_without_password(sb: &Sandbox, base_url: &str) {
+    sb.write_file(
+        "connections.toml",
+        &format!(
+            "[connections.{NO_PASSWORD_PROFILE}]\n\
+             base_url = \"{base_url}\"\n\
+             client = \"100\"\n\
+             language = \"EN\"\n\
+             username = \"DEVELOPER\"\n"
+        ),
+    );
+}
+
+#[test]
+fn profile_without_saved_password_works_with_sap_password() {
+    let sb = Sandbox::new("nopw_env");
+    let server = CountingServer::refusing();
+    write_profile_without_password(&sb, &server.url);
+    let out = sb
+        .cmd()
+        .env("NO_PROXY", "127.0.0.1")
+        .env("SAP_PASSWORD", "from-env")
+        .args(["-p", NO_PASSWORD_PROFILE, "services"])
+        .output()
+        .expect("failed to spawn sap-odata");
+    let err = stderr(&out);
+    // The logon was sent (and refused by the test server): the missing
+    // saved password did not stop the command first.
+    assert!(!err.contains("no password found for profile"), "{err}");
+    assert!(err.contains(REFUSED_LOGON), "{err}");
+    assert_eq!(server.requests(), 1, "{err}");
+}
+
+#[test]
+fn profile_without_saved_password_works_with_password_flag_and_other_user() {
+    let sb = Sandbox::new("nopw_flag");
+    let server = CountingServer::refusing();
+    write_profile_without_password(&sb, &server.url);
+    let out = run_direct(
+        &sb,
+        &[
+            "-p",
+            NO_PASSWORD_PROFILE,
+            "--user",
+            "BIZ_USER",
+            "--password",
+            "from-flag",
+            "services",
+        ],
+    );
+    let err = stderr(&out);
+    assert!(!err.contains("no password found for profile"), "{err}");
+    assert!(err.contains(REFUSED_LOGON), "{err}");
+    assert_eq!(server.requests(), 1, "{err}");
+}
+
+#[test]
+fn other_user_without_password_sends_nothing() {
+    let sb = Sandbox::new("nopw_other_user");
+    let server = CountingServer::refusing();
+    write_profile_without_password(&sb, &server.url);
+    let out = run_direct(
+        &sb,
+        &["-p", NO_PASSWORD_PROFILE, "--user", "BIZ_USER", "services"],
+    );
+    let err = stderr(&out);
+    assert!(!out.status.success(), "must exit non-zero");
+    assert!(err.contains("no password for user 'BIZ_USER'"), "{err}");
+    assert_eq!(server.requests(), 0, "{err}");
+}

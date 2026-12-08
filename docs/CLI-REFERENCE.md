@@ -58,6 +58,11 @@ failed logon. To run a request as a business user with a developer profile:
 SAP_PASSWORD='***' sap-odata -p DEV --user BIZ_USER -s API_BUSINESS_PARTNER run A_BusinessPartner --top 5
 ```
 
+A password given this way is all a basic-auth profile needs: the saved one is
+only looked up when no password is given and the user is the profile's own.
+So a profile with no password stored (`NOT SET` in `profile list`), or one
+whose keyring entry cannot be read, works with `--password` / `SAP_PASSWORD`.
+
 ## Environment variables
 
 The env-var names above mirror the SAP-client conventions. They're useful for CI jobs or quick one-offs that shouldn't touch a profile:
@@ -133,7 +138,7 @@ Shows each profile with its base URL, client, language, auth mode, and the passw
 - `SSO (Windows)` — Kerberos / SPNEGO; no stored password.
 - `config (plaintext)` — password lives in `connections.toml`. Discouraged.
 - `OS keyring` — password stored in the OS credential store.
-- `NOT SET` — Basic-auth profile but no password is stored anywhere.
+- `NOT SET` — Basic-auth profile but no password is stored anywhere. Pass `--password` or set `SAP_PASSWORD` when running commands.
 - `keyring locked` / `keyring corrupt` / `keyring error` — the credential store rejected the read. The fix is to unlock / repair the OS credential store, not to re-add the profile.
 
 #### `profile add`
