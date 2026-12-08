@@ -214,10 +214,14 @@ export function shellArg(value) {
 }
 
 // The `sap-odata … run …` command equivalent to a desktop query. `-s` is a
-// connection flag and must precede the subcommand.
-export function buildCliCommand(profile, servicePath, rawParams) {
+// connection flag and must precede the subcommand. With a "Run as" user the
+// command names it (`--user`) and nothing more: the CLI takes that user's
+// password from `--password` or `SAP_PASSWORD`, never from here.
+export function buildCliCommand(profile, servicePath, rawParams, runAs = null) {
   const params = effectiveQueryParams(rawParams);
-  const parts = ['sap-odata', '-p', shellArg(profile), '-s', shellArg(servicePath), 'run', shellArg(params.entity_set)];
+  const parts = ['sap-odata', '-p', shellArg(profile)];
+  if (runAs) parts.push('--user', shellArg(runAs));
+  parts.push('-s', shellArg(servicePath), 'run', shellArg(params.entity_set));
   const opt = (flag, v) => {
     if (v !== null && v !== undefined && v !== '') parts.push(flag, shellArg(v));
   };
@@ -229,6 +233,28 @@ export function buildCliCommand(profile, servicePath, rawParams) {
   opt('--top', params.top);
   opt('--skip', params.skip);
   return parts.join(' ');
+}
+
+// SAP user names are case-insensitive: `biz_user` and `BIZ_USER` are one user.
+export function sameSapUser(a, b) {
+  const norm = v => String(v ?? '').trim().toUpperCase();
+  return norm(a) !== '' && norm(a) === norm(b);
+}
+
+// A backend error about the "Run as" user's password, without its marker:
+// `needed` (no password available — ask for it) or `refused` (SAP answered
+// 401 and the password was discarded). null for every other error.
+const RUN_AS_ERRORS = [
+  ['RUN_AS_PASSWORD_NEEDED: ', 'needed'],
+  ['RUN_AS_LOGON_REFUSED: ', 'refused'],
+];
+export function parseRunAsError(error) {
+  const text = String(error ?? '');
+  for (const [marker, kind] of RUN_AS_ERRORS) {
+    const at = text.indexOf(marker);
+    if (at >= 0) return { kind, text: text.slice(at + marker.length) };
+  }
+  return null;
 }
 
 // What the query bar's key field addresses, as the text between the

@@ -115,6 +115,13 @@ input:focus, select:focus {
   transition: all 0.15s;
 }
 .btn-ghost:hover { background: #1e2330; border-color: #353d50; }
+/* "Run as": the query bar's user button while another user is set.
+   `.btn-ghost` is unlayered, so a Tailwind utility could not recolor it. */
+.btn-ghost.run-as-active {
+  color: var(--color-ox-amber);
+  border-color: var(--color-ox-amber);
+  background: var(--color-ox-amberGlow);
+}
 
 /* Version badges */
 .badge-v2 { background: rgba(61, 220, 132, 0.1); color: #3ddc84; border: 1px solid rgba(61, 220, 132, 0.2); }
@@ -215,6 +222,16 @@ input:focus, select:focus {
 .tab-item.env-prd { box-shadow: inset 0 2px 0 var(--color-ox-red); }
 .tab-item.env-qas { box-shadow: inset 0 2px 0 var(--color-ox-amber); }
 .tab-item .tab-close:hover { color: #ff5c5c; background: rgba(255,92,92,0.12); }
+/* "Run as" user of the tab, after its title. */
+.tab-item .tab-run-as {
+  color: var(--color-ox-amber);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  flex-shrink: 0;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 #btnAddTab {
   padding: 0 10px;

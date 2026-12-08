@@ -1293,11 +1293,16 @@ async fn cmd_setup_wizard() -> Result<()> {
         .interact()?;
     let environment = (env_idx > 0).then(|| env_choices[env_idx].to_string());
 
-    // Build profile — preserve existing aliases if updating
-    let existing_aliases = config::load_config()
+    // Build profile — preserve existing aliases if updating, and the
+    // desktop's remembered "Run as" users while the system stays the same.
+    let existing = config::load_config()
         .ok()
-        .and_then(|(cfg, _)| cfg.connections.get(&name).map(|p| p.aliases.clone()))
+        .and_then(|(cfg, _)| cfg.connections.get(&name).cloned());
+    let existing_aliases = existing
+        .as_ref()
+        .map(|p| p.aliases.clone())
         .unwrap_or_default();
+    let run_as = config::run_as_carry_over(existing.as_ref(), &url, &client, &username);
 
     let profile = ConnectionProfile {
         base_url: url.clone(),
@@ -1311,6 +1316,7 @@ async fn cmd_setup_wizard() -> Result<()> {
         sso_delegate: false,
         aliases: existing_aliases,
         environment,
+        run_as_users: run_as.keep.clone(),
     };
 
     // Store password in keyring if Basic auth
@@ -1352,6 +1358,7 @@ async fn cmd_setup_wizard() -> Result<()> {
     } else {
         config::save_connections(&cfg, &config_dir.path)?
     };
+    report_dropped_run_as_users(&name, &run_as.orphaned);
 
     println!();
     println!("  Profile '{}' saved to {}", name, save_path.display());
@@ -1653,6 +1660,7 @@ fn cmd_profile_add(
     let same_basic_user = old_profile
         .as_ref()
         .is_some_and(|p| !p.sso && !p.browser_sso && p.username == user);
+    let run_as = config::run_as_carry_over(old_profile.as_ref(), url, client, user);
 
     let profile = ConnectionProfile {
         base_url: url.to_string(),
@@ -1678,6 +1686,7 @@ fn cmd_profile_add(
             Some(env) => env,
             None => old_profile.as_ref().and_then(|p| p.environment.clone()),
         },
+        run_as_users: run_as.keep.clone(),
     };
 
     // Store a given password in the keyring unless plaintext requested.
@@ -1728,6 +1737,7 @@ fn cmd_profile_add(
             ),
         }
     }
+    report_dropped_run_as_users(name, &run_as.orphaned);
     let mode = if sso {
         " with SSO"
     } else if keep_browser {
@@ -1741,6 +1751,22 @@ fn cmd_profile_add(
         save_path.display()
     );
     Ok(())
+}
+
+/// A profile re-saved for another base URL or client loses the "Run as"
+/// users the desktop remembered for the old system (their passwords are
+/// not for the new one). Runs after the save; says what was dropped.
+fn report_dropped_run_as_users(profile_name: &str, dropped: &[String]) {
+    if dropped.is_empty() {
+        return;
+    }
+    println!(
+        "  System or client changed — forgot the remembered \"Run as\" user(s): {}.",
+        dropped.join(", ")
+    );
+    for warning in config::delete_run_as_passwords(profile_name, dropped) {
+        println!("  Warning: could not remove {warning}");
+    }
 }
 
 fn cmd_profile_remove(name: &str) -> Result<()> {
@@ -1761,6 +1787,8 @@ fn cmd_profile_remove(name: &str) -> Result<()> {
     {
         warnings.push(format!("password (user: {}) — {e}", profile.username));
     }
+    // And the passwords the desktop's "Run as" remembered for other users.
+    warnings.extend(config::delete_run_as_passwords(name, &profile.run_as_users));
     // Remove any persisted Browser SSO session — critical so that recreating
     // a profile with the same name doesn't resurrect the old session.
     if let Err(e) = sap_odata_core::session::clear(name) {

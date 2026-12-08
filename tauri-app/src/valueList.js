@@ -20,6 +20,7 @@ import { setStatus } from './status.js';
 import { timedInvoke } from './api.js';
 import { getActiveTab, currentDescribeInfo } from './tabs.js';
 import { extractRows } from './results.js';
+import { currentRunAs, runAsErrorText } from './runAs.js';
 
 // State held per-open: the full Property info, the ValueList that will
 // drive the picker (inline for same-service value help, resolved for
@@ -316,15 +317,17 @@ export async function fetchValueListRows() {
       search: searchTerm || null,
       top,
     };
+    // Value-help rows are data too: read as the tab's "Run as" user.
     const data = await timedInvoke('run_query', {
       profileName: state.currentProfile,
       servicePath,
       params,
+      runAs: currentRunAs(),
     });
     renderValueListRows(data, prop, vl);
   } catch (e) {
     status.textContent = 'Fetch error';
-    results.innerHTML = safeHtml`<div class="p-4 text-ox-red text-[11px]">${String(e)}</div>`;
+    results.innerHTML = safeHtml`<div class="p-4 text-ox-red text-[11px] whitespace-pre-wrap">${runAsErrorText(e)}</div>`;
   }
 }
 

@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+
+- **Run as another user in the desktop app** ([#30](https://github.com/kts982/sap-odata-explorer/issues/30)). The query bar has an **as `<user>` ▾** button next to **Run**. Enter another user of the same system and client there, and this tab's data requests log on as that user: Run, `{ }`, paging, history replay, row navigation and the rows of a value-help picker. This shows what a business user gets from a service without a second profile per test user. Service search, the entity list and the entity details stay with the profile's logon, and so do the other tabs. While it is on, the button is amber, a band under the tabs names the user, the tab carries the name, and the stats line says which user the rows were read as. **CLI** copies the command with `--user`, never with the password. Each request builds its own HTTP client, so the two users never share an SAP session or its cookies. Offered for Windows SSO and Browser SSO profiles as well, where the other user still logs on with user and password.
+  - The password is kept in the app's memory until it closes. **Remember password** saves it in the OS keyring under the profile and that user, and lists the user's name in `connections.toml` (`run_as_users`, a new optional key; an older version ignores it). `×` in the list forgets a user and deletes the saved password.
+  - **A refused logon is not repeated.** When SAP answers 401 for the other user, the password is discarded, a saved copy included, and the next request asks for it again. Kept, it would be sent on every Run, page turn and value-help fetch, and enough failed logons lock a user (`login/fails_to_user_lock`).
+  - Removing a profile deletes its remembered "Run as" passwords, in the desktop app and with `profile remove`. Pointing a profile at another system or client (`profile add`, `setup`, the edit dialog) drops them too: they are users of the system the profile pointed at before.
+
+### Fixes
+
+- **The 401 hint no longer names the profile for another user's logon.** With `--user BIZ_USER` a refused logon still said to check "the profile's user, password and client", although neither the profile's user nor its password was sent. The hint now says to check the user, password and client, and that the user is not locked in that client.
+
 ## [0.2.2] — 2026-11-16
 
 The desktop app can read one entity by key, and three fixes that came out of the first user reports: the Windows proxy setup script (PAC) is honoured, a 404 shows SAP's own message instead of "service not found", and `--user` no longer sends the profile's password for another user. `connections.toml`, the offline library and keyring entries are unchanged. Binaries remain unsigned.

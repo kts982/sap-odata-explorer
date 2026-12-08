@@ -39,6 +39,7 @@ import {
 } from './executor.js';
 import { copyToClipboard } from './clipboard.js';
 import { timedInvoke } from './api.js';
+import { currentRunAs, runAsErrorText } from './runAs.js';
 
 const COPY_ICON_HTML = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 
@@ -367,6 +368,7 @@ export async function loadRowNavigation(storeKey, navigation) {
         count: false,
         skiptoken: null,
       },
+      runAs: currentRunAs(tab),
     });
     const related = extractRows(data) || [];
     const navKey = `${storeKey}__nav_${navigation}`;
@@ -374,7 +376,7 @@ export async function loadRowNavigation(storeKey, navigation) {
     setStatus(`${navigation}: ${related.length} row(s)`);
     if (related.length) showNestedData(navKey, `${state.currentEntitySet}(${key})/${navigation}`);
   } catch (e) {
-    setStatus(`${navigation}: ${e}`);
+    setStatus(`${navigation}: ${runAsErrorText(e).split('\n')[0]}`);
   }
 }
 
@@ -487,7 +489,11 @@ export function copyCliCommand() {
     setStatus('Offline profiles have no data to query — the CLI can\'t run this either');
     return;
   }
-  copyToClipboard(buildCliCommand(state.currentProfile, state.currentServicePath, readQueryParams()), 'CLI command');
+  const runAs = currentRunAs();
+  copyToClipboard(
+    buildCliCommand(state.currentProfile, state.currentServicePath, readQueryParams(), runAs),
+    runAs ? `CLI command (as ${runAs}; its password goes in SAP_PASSWORD or --password)` : 'CLI command',
+  );
 }
 
 // ══════════════════════════════════════════════════════════════

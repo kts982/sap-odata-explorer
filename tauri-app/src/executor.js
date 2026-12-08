@@ -29,7 +29,9 @@ import {
   effectiveQueryParams,
   buildQueryUrl,
   serviceODataVersion,
+  parseRunAsError,
 } from './format.js';
+import { currentRunAs, askRunAsPassword } from './runAs.js';
 
 export function buildODataUrl(params) {
   return buildQueryUrl(state.currentServicePath, params);
@@ -92,18 +94,21 @@ export async function executeQuery(asJson = false, opts = {}) {
     : `Querying ${state.currentEntitySet}...`);
   const queryStart = performance.now();
   const scope = tabScope('query');
+  // "Run as": the tab's data requests go out as another user.
+  const runAs = currentRunAs();
 
   try {
     const data = await timedInvoke('run_query', {
       profileName: state.currentProfile,
       servicePath: state.currentServicePath,
       params,
+      runAs,
     });
     if (!scope.active()) return;
 
     const elapsed = Math.round(performance.now() - queryStart);
     const tab = getActiveTab();
-    cacheQueryResult(tab, data, params, elapsed, asJson);
+    cacheQueryResult(tab, data, params, elapsed, asJson, runAs);
 
     if (asJson) {
       renderJson(data);
@@ -120,15 +125,35 @@ export async function executeQuery(asJson = false, opts = {}) {
     }
   } catch (e) {
     if (!scope.active()) return;
-    // The backend's message already starts with "Query error:". The status
-    // bar takes its first line; the whole text goes into the results area.
-    const text = String(e);
-    setStatus((text.startsWith('Query error: ') ? text : 'Query error: ' + text).split('\n')[0]);
     hideStatsBar();
     clearQueryResultCache(getActiveTab());
     state.expandedDataStore = {};
     state.lastResultRows = null;
-    const message = isBrowserAuthProfile(state.currentProfile) ? browserAuthMessage(e) : String(e);
+    // The "Run as" user's password is missing, or SAP refused it (and it
+    // was discarded): ask for it, and run this request again once given.
+    const runAsProblem = runAs ? parseRunAsError(e) : null;
+    if (runAsProblem) {
+      const refused = runAsProblem.kind === 'refused';
+      const firstLine = runAsProblem.text.split('\n')[0];
+      setStatus(firstLine);
+      document.getElementById('resultsArea').innerHTML = refused
+        ? safeHtml`<div class="p-4 text-ox-red text-sm whitespace-pre-wrap">${runAsProblem.text}</div>`
+        : safeHtml`<div class="p-4 text-ox-amber text-sm whitespace-pre-wrap">${runAsProblem.text}</div>`;
+      // The popover can cover the results area: its note has to say on
+      // its own that the refused password is gone.
+      const note = refused
+        ? `${firstLine} The password was discarded so that it is not sent a second time.`
+        : firstLine;
+      askRunAsPassword(runAs, note, () => executeQuery(asJson, opts));
+      return;
+    }
+    // The backend's message already starts with "Query error:". The status
+    // bar takes its first line; the whole text goes into the results area.
+    const text = String(e);
+    setStatus((text.startsWith('Query error: ') ? text : 'Query error: ' + text).split('\n')[0]);
+    // With a "Run as" user the request did not use the profile's logon,
+    // so the Browser SSO sign-in advice does not apply.
+    const message = !runAs && isBrowserAuthProfile(state.currentProfile) ? browserAuthMessage(e) : String(e);
     document.getElementById('resultsArea').innerHTML =
       safeHtml`<div class="p-4 text-ox-red text-sm whitespace-pre-wrap">${message}</div>`;
   }
@@ -144,6 +169,11 @@ export function showStatsBar(rowCount, sizeBytes, elapsedMs) {
 
   document.getElementById('statTiming').innerHTML =
     safeHtml`<span class="${timingClass}">${elapsedMs}ms</span>`;
+  // Who the rows on screen were read as; the tab's "Run as" user may have
+  // changed since.
+  const readAs = getActiveTab()?._lastQueryRunAs || null;
+  document.getElementById('statRunAsUser').textContent = readAs ? `as ${readAs}` : '';
+  document.getElementById('statRunAs').classList.toggle('hidden', !readAs);
   document.getElementById('statsBar').classList.remove('hidden');
 }
 

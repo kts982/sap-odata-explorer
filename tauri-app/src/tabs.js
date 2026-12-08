@@ -38,6 +38,9 @@ export function createTab(opts = {}) {
     servicePath: opts.servicePath || null,
     serviceVersion: opts.serviceVersion || null,   // 'V2' | 'V4' | null
     entitySet: opts.entitySet || null,
+    // "Run as": another user for this tab's data requests (name only —
+    // the password never leaves the backend). null = the profile's user.
+    runAs: null,
     entitySets: [],
     cachedServices: null,
     catalogWarnings: null,
@@ -139,6 +142,13 @@ export function renderTabBar() {
     closeEl.dataset.tabId = tab.id;
 
     el.appendChild(titleEl);
+    if (tab.runAs) {
+      const runAsEl = document.createElement('span');
+      runAsEl.className = 'tab-run-as';
+      runAsEl.textContent = tab.runAs;
+      runAsEl.title = `Data requests in this tab run as ${tab.runAs}`;
+      el.appendChild(runAsEl);
+    }
     if (state.tabs.length > 1) el.appendChild(closeEl);
     el.dataset.action = 'switch-tab';
 
