@@ -22,6 +22,7 @@ All notable changes to this project are documented here. Format loosely follows 
 - **`--password` / `SAP_PASSWORD` work for a profile without a saved password.** A basic-auth profile with no password stored (`NOT SET` in `profile list`), or with a keyring entry that could not be read, failed with "no password found for profile" before the given password was looked at, although that message and `profile add` both point to `SAP_PASSWORD`. `--user BIZ_USER` with its own password was blocked the same way. The saved password is now read only when it is the one to send: no password was given and the user is the profile's own.
 - **`profile test` takes `--password` / `SAP_PASSWORD`.** It resolved the profile as saved and ignored the global flags and environment variables, so a profile without a stored password could not be tested at all. It now resolves the connection like every other command, and prints the user it logs on as.
 - **Three 404 hints named a command that does not run.** They said `entities -s <svc>`, which clap rejects: `-s` goes before the subcommand. The hints now say `-s <svc> entities`.
+- **Desktop: a failed service search or service load shows its error legibly.** The status bar got the whole message, hint lines included, run together behind a second "Error:" (`Error: Catalog error: …`), and the results area dropped the line breaks between the message and its hint. The status bar now shows the first line, and the results area keeps the line breaks.
 
 ### Dependencies
 

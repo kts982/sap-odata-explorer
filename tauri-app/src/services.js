@@ -15,7 +15,7 @@
 
 import { state } from './state.js';
 import { invoke } from './vendor/tauri-core.js';
-import { setStatus } from './status.js';
+import { setErrorStatus, setStatus } from './status.js';
 import { safeHtml, raw } from './html.js';
 import {
   tabScope,
@@ -173,7 +173,7 @@ export async function searchServices(query) {
     setStatus(`${filtered.length} service(s)${query ? ` matching '${query}'` : ''}`);
   } catch (e) {
     if (!scope.active()) return;
-    setStatus('Error: ' + e);
+    setErrorStatus(e);
     const message = isBrowserAuthProfile(state.currentProfile) ? browserAuthMessage(e) : String(e);
     const errArea = document.getElementById('resultsArea');
     if (hasV4CatalogFailure(String(e))) {
@@ -182,12 +182,12 @@ export async function searchServices(query) {
       // the user has an actionable next step instead of a red wall.
       errArea.innerHTML = safeHtml`
         <div class="p-4 space-y-3">
-          <div class="text-ox-red text-sm">${message}</div>
+          <div class="text-ox-red text-sm whitespace-pre-wrap">${message}</div>
           ${raw(v4HintHtml())}
         </div>`;
     } else {
       errArea.innerHTML =
-        safeHtml`<div class="p-4 text-ox-red text-sm">${message}</div>`;
+        safeHtml`<div class="p-4 text-ox-red text-sm whitespace-pre-wrap">${message}</div>`;
     }
   }
 }
@@ -438,10 +438,10 @@ export async function resolveAndLoadService(input, versionHint) {
     clearQueryResultCache(tab);
   } catch (e) {
     if (!scope.active()) return;
-    setStatus('Error: ' + e);
+    setErrorStatus(e);
     const message = isBrowserAuthProfile(state.currentProfile) ? browserAuthMessage(e) : String(e);
     document.getElementById('resultsArea').innerHTML =
-      safeHtml`<div class="p-4 text-ox-red text-sm">${message}</div>`;
+      safeHtml`<div class="p-4 text-ox-red text-sm whitespace-pre-wrap">${message}</div>`;
   }
 }
 
