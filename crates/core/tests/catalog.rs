@@ -4,7 +4,8 @@
 mod common;
 
 use sap_odata_core::catalog::{fetch_service_catalog, resolve_service_by_name};
-use wiremock::matchers::{method, path};
+use sap_odata_core::error::ODataError;
+use wiremock::matchers::{any, method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const V2_CATALOG: &str = "/sap/opu/odata/IWFND/CATALOGSERVICE;v=2";
@@ -193,4 +194,127 @@ async fn v2_catalog_reads_numeric_service_version() {
     };
     assert_eq!(version_of("ZORDERS_SRV"), Some("2"));
     assert_eq!(version_of("ZLAGER_SRV"), Some("1"));
+}
+
+// ── refused logon ──
+//
+// SAP counts every refused password logon and locks the user after a few
+// (`login/fails_to_user_lock`). The second catalog would be asked with the
+// same credentials, so a lookup stops at the first refusal: one command,
+// one refused logon.
+
+/// Every request is answered 401, as SAP does for a wrong password.
+async fn mount_refused_logon(server: &MockServer) {
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(401)
+                .insert_header("WWW-Authenticate", r#"Basic realm="SAP NetWeaver""#),
+        )
+        .mount(server)
+        .await;
+}
+
+/// The V2 catalog fails for a reason that is not a refused logon (here
+/// every request to it is answered 403), so the V4 catalog is still worth
+/// asking.
+async fn mount_forbidden_v2_catalog(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path_regex("^/sap/opu/odata/IWFND/CATALOGSERVICE;v=2"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(server)
+        .await;
+}
+
+async fn requested_paths(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .expect("request recording is on by default")
+        .iter()
+        .map(|r| r.url.path().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn refused_logon_stops_the_catalog_listing_after_one_request() {
+    let server = MockServer::start().await;
+    mount_refused_logon(&server).await;
+
+    let client = common::basic_client(&server);
+    let err = fetch_service_catalog(&client)
+        .await
+        .err()
+        .expect("a refused logon is an error, not an empty catalog with warnings");
+    assert!(matches!(err, ODataError::AuthFailed(_)), "{err:?}");
+    assert_eq!(requested_paths(&server).await, [V2_CATALOG]);
+}
+
+#[tokio::test]
+async fn refused_logon_stops_the_name_lookup_after_one_request() {
+    let server = MockServer::start().await;
+    mount_refused_logon(&server).await;
+
+    let client = common::basic_client(&server);
+    let err = resolve_service_by_name(&client, "ZORDERS_SRV")
+        .await
+        .expect_err("the name cannot be looked up");
+    // Not "service not found": nothing was learned about the service.
+    assert!(matches!(err, ODataError::AuthFailed(_)), "{err:?}");
+    assert_eq!(requested_paths(&server).await, [V2_CATALOG]);
+}
+
+#[tokio::test]
+async fn v2_catalog_failure_that_is_no_refused_logon_still_asks_v4() {
+    let server = MockServer::start().await;
+    mount_forbidden_v2_catalog(&server).await;
+    Mock::given(method("GET"))
+        .and(path(V4_CATALOG))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    mount_json(
+        &server,
+        format!("{V4_CATALOG}/ServiceGroups"),
+        serde_json::json!({ "value": [{
+            "GroupId": "/ZNS/UI_ORDERS_O4",
+            "Description": "Orders",
+            "DefaultSystem": { "Services": [{ "ServiceUrl": format!("{ORDERS_PATH}/") }] }
+        }]}),
+    )
+    .await;
+
+    let client = common::basic_client(&server);
+    let resolved = resolve_service_by_name(&client, "/zns/ui_orders_o4")
+        .await
+        .expect("the V4 catalog must still be asked");
+    assert_eq!(resolved, ORDERS_PATH);
+
+    let listing = fetch_service_catalog(&client)
+        .await
+        .expect("a partial listing, not an error");
+    assert_eq!(listing.entries.len(), 1, "{:?}", listing.warnings);
+    assert_eq!(listing.warnings.len(), 1, "{:?}", listing.warnings);
+    assert!(
+        listing.warnings[0].starts_with("V2 catalog: server returned 403"),
+        "{:?}",
+        listing.warnings
+    );
+}
+
+#[tokio::test]
+async fn refused_logon_on_the_v4_catalog_is_not_a_missing_service() {
+    let server = MockServer::start().await;
+    mount_forbidden_v2_catalog(&server).await;
+    Mock::given(method("GET"))
+        .and(path(V4_CATALOG))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+
+    let client = common::basic_client(&server);
+    let err = resolve_service_by_name(&client, "ZORDERS_SRV")
+        .await
+        .expect_err("the name cannot be looked up");
+    assert!(matches!(err, ODataError::AuthFailed(_)), "{err:?}");
+    assert_eq!(requested_paths(&server).await, [V2_CATALOG, V4_CATALOG]);
 }

@@ -5,6 +5,8 @@
 //! codes and JSON shapes are a public contract. These tests execute the
 //! compiled binary against an isolated config directory
 //! (`SAP_ODATA_CONFIG_DIR`) and never touch the network or the OS keyring.
+//! Where a test needs a server, it is a listener on the loopback address
+//! inside the test process.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -579,4 +581,129 @@ fn metadata_commands_work_against_an_offline_bucket() {
     let out = sb.run(&["-p", "Imported", "-s", "nope", "entities"]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("offline list"), "{}", stderr(&out));
+}
+
+// ── a refused logon: one command, one request ──
+//
+// SAP locks a user after a few refused password logons, so no command may
+// spend two of them. The "SAP system" here is a listener inside the test
+// process that gives every request the same answer and counts what it gets.
+
+/// A local server that counts the requests it receives.
+struct CountingServer {
+    url: String,
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingServer {
+    /// Refuses every logon with 401, as SAP does for a wrong password.
+    fn refusing() -> Self {
+        Self::start(
+            "HTTP/1.1 401 Unauthorized\r\n\
+             WWW-Authenticate: Basic realm=\"SAP NetWeaver\"\r\n\
+             Content-Length: 0\r\n\
+             Connection: close\r\n\r\n",
+        )
+    }
+
+    fn start(response: &'static str) -> Self {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = requests.clone();
+        // Detached: it ends with the test process.
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                if head.is_empty() {
+                    // A connection that sent nothing is not a logon attempt.
+                    continue;
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        Self { url, requests }
+    }
+
+    fn requests(&self) -> usize {
+        self.requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Run against the local server, never through a proxy from the environment.
+fn run_direct(sb: &Sandbox, args: &[&str]) -> Output {
+    sb.cmd()
+        .env("NO_PROXY", "127.0.0.1")
+        .args(args)
+        .output()
+        .expect("failed to spawn sap-odata")
+}
+
+const REFUSED_LOGON: &str = "authentication failed: server returned 401 Unauthorized";
+
+#[test]
+fn services_stops_after_one_refused_logon() {
+    let sb = Sandbox::new("services_401");
+    let server = CountingServer::refusing();
+    let out = run_direct(
+        &sb,
+        &[
+            "--url",
+            &server.url,
+            "--user",
+            "u",
+            "--password",
+            "p",
+            "--json",
+            "services",
+        ],
+    );
+    let err = stderr(&out);
+    assert!(!out.status.success(), "must exit non-zero");
+    assert!(stdout(&out).trim().is_empty(), "{}", stdout(&out));
+    assert!(err.contains(REFUSED_LOGON), "{err}");
+    // The V4 catalog was not asked with the same credentials.
+    assert!(!err.contains("V4 catalog"), "{err}");
+    assert_eq!(server.requests(), 1, "{err}");
+}
+
+#[test]
+fn service_name_lookup_stops_after_one_refused_logon() {
+    let sb = Sandbox::new("lookup_401");
+    let server = CountingServer::refusing();
+    let out = run_direct(
+        &sb,
+        &[
+            "--url",
+            &server.url,
+            "--user",
+            "u",
+            "--password",
+            "p",
+            "-s",
+            "ZCONTRACT_SRV",
+            "entities",
+        ],
+    );
+    let err = stderr(&out);
+    assert!(!out.status.success(), "must exit non-zero");
+    assert!(err.contains(REFUSED_LOGON), "{err}");
+    // Reported as the refused logon it is: nothing was learned about the
+    // service, and advice to try a full path would only repeat the logon.
+    assert!(!err.contains("not found"), "{err}");
+    assert!(!err.contains("Use a full path"), "{err}");
+    assert_eq!(server.requests(), 1, "{err}");
 }
