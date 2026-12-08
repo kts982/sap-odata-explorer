@@ -1004,6 +1004,7 @@ mod tests {
                 sso_delegate: false,
                 aliases: BTreeMap::new(),
                 environment: None,
+                run_as_users: Vec::new(),
             },
         );
 

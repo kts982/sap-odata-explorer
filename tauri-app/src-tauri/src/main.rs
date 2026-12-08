@@ -6,6 +6,7 @@ use sap_odata_core::{
     client::SapClient,
     config,
     diagnostics::HttpTraceEntry,
+    error::ODataError,
     lint::{self, LintFinding},
     metadata::{
         self, AnnotationSummary, Criticality, FieldControl, HeaderInfo, LineItemField,
@@ -181,6 +182,67 @@ struct BrowserSession {
 #[derive(Default)]
 struct AppState {
     browser_sessions: Mutex<HashMap<String, BrowserSession>>,
+    run_as_passwords: RunAsPasswords,
+}
+
+/// "Run as" passwords typed in this session, by profile and upper-case
+/// user name. They stay on this side of the IPC boundary: the webview
+/// sends a password once (`set_run_as_user`) and from then on only names
+/// the user, so no tab state, history entry or DOM snapshot ever holds one.
+#[derive(Default)]
+struct RunAsPasswords(Mutex<HashMap<(String, String), String>>);
+
+impl RunAsPasswords {
+    fn key(profile_name: &str, user: &str) -> (String, String) {
+        (
+            profile_name.to_string(),
+            config::normalize_run_as_user(user),
+        )
+    }
+
+    fn get(&self, profile_name: &str, user: &str) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&Self::key(profile_name, user))
+            .cloned()
+    }
+
+    fn set(&self, profile_name: &str, user: &str, password: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(Self::key(profile_name, user), password.to_string());
+    }
+
+    fn forget(&self, profile_name: &str, user: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .remove(&Self::key(profile_name, user));
+    }
+
+    /// A removed or re-saved profile: its system may be another one now.
+    fn forget_profile(&self, profile_name: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|(profile, _), _| profile != profile_name);
+    }
+
+    /// Users of this profile with a password typed this session, sorted.
+    fn users(&self, profile_name: &str) -> Vec<String> {
+        let mut users: Vec<String> = self
+            .0
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|(profile, _)| profile == profile_name)
+            .map(|(_, user)| user.clone())
+            .collect();
+        users.sort();
+        users
+    }
 }
 
 /// Successful command result bundled with the HTTP trace captured while it ran.
@@ -336,6 +398,326 @@ fn client_from_profile(profile_name: &str, state: &AppState) -> Result<SapClient
     }
 
     Ok(client)
+}
+
+// ── "Run as": data requests as another user of the profile's system ──
+
+/// Prefix of the error a "Run as" request returns when the user's password
+/// is not available (not typed this session, no saved copy). The frontend
+/// asks for it instead of showing a plain error.
+const RUN_AS_PASSWORD_NEEDED: &str = "RUN_AS_PASSWORD_NEEDED: ";
+/// Prefix of the error for a refused logon (HTTP 401) of a "Run as" user.
+const RUN_AS_LOGON_REFUSED: &str = "RUN_AS_LOGON_REFUSED: ";
+
+#[derive(Serialize)]
+struct RunAsUser {
+    username: String,
+    /// The password is saved in the OS keyring and survives a restart.
+    remembered: bool,
+}
+
+#[derive(Serialize)]
+struct RunAsOutcome {
+    username: String,
+    remembered: bool,
+    /// The user is set for this session, but saving (or un-saving) the
+    /// password did not work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
+}
+
+fn connected_profile<'a>(
+    cfg: &'a config::ConfigFile,
+    profile_name: &str,
+) -> Result<&'a config::ConnectionProfile, String> {
+    cfg.connections
+        .get(profile_name)
+        .ok_or_else(|| format!("Profile '{profile_name}' not found"))
+}
+
+/// Whether `user` (normalized) is on the profile's remembered list.
+fn is_remembered_run_as_user(profile: &config::ConnectionProfile, user: &str) -> bool {
+    profile
+        .run_as_users
+        .iter()
+        .any(|listed| config::normalize_run_as_user(listed) == user)
+}
+
+/// Put `user` (normalized) on the profile's remembered "Run as" list, or
+/// take it off, and write the config. No write when nothing changes.
+fn save_run_as_membership(profile_name: &str, user: &str, remembered: bool) -> Result<(), String> {
+    let (mut cfg, config_dir) = config::load_config().map_err(|e| format!("Config error: {e}"))?;
+    let profile = cfg
+        .connections
+        .get_mut(profile_name)
+        .ok_or_else(|| format!("Profile '{profile_name}' not found"))?;
+    if is_remembered_run_as_user(profile, user) == remembered {
+        return Ok(());
+    }
+    if remembered {
+        profile.run_as_users.push(user.to_string());
+        profile.run_as_users.sort();
+    } else {
+        profile
+            .run_as_users
+            .retain(|listed| config::normalize_run_as_user(listed) != user);
+    }
+    config::save_connections(&cfg, &config_dir.path)
+        .map(|_| ())
+        .map_err(|e| format!("Save error: {e}"))
+}
+
+/// Delete a remembered "Run as" user's saved password and list row. The
+/// keyring entry goes first: a list row without a password only asks for
+/// it again, a password without its list row would never be cleaned up.
+fn forget_saved_run_as_password(profile_name: &str, user: &str) -> Result<(), String> {
+    config::delete_password_from_keyring(profile_name, user).map_err(|e| e.to_string())?;
+    save_run_as_membership(profile_name, user, false)
+}
+
+/// The password already held for a "Run as" user: this session's, or the
+/// saved one of a remembered user. The error says what is missing.
+fn held_run_as_password(
+    state: &AppState,
+    profile_name: &str,
+    profile: &config::ConnectionProfile,
+    user: &str,
+) -> Result<String, String> {
+    if let Some(password) = state.run_as_passwords.get(profile_name, user) {
+        return Ok(password);
+    }
+    if !is_remembered_run_as_user(profile, user) {
+        return Err(format!("Enter the password for {user}."));
+    }
+    match config::try_get_password_from_keyring(profile_name, user) {
+        Ok(Some(password)) => Ok(password),
+        Ok(None) => Err(format!(
+            "The saved password for {user} is no longer in the OS keyring. Enter it again."
+        )),
+        Err(e) => Err(format!(
+            "The saved password for {user} could not be read from the OS keyring: {e}"
+        )),
+    }
+}
+
+/// Client for a data request, as the profile's user or as `run_as`. The
+/// returned name is set only for a real override (not for None, a blank
+/// name or the profile's own user); the caller needs it for
+/// [`run_as_logon_refused`].
+fn client_for_data_request(
+    profile_name: &str,
+    run_as: Option<&str>,
+    state: &AppState,
+) -> Result<(SapClient, Option<String>), String> {
+    let Some(user) = run_as
+        .map(config::normalize_run_as_user)
+        .filter(|user| !user.is_empty())
+    else {
+        return client_from_profile(profile_name, state).map(|client| (client, None));
+    };
+    let (cfg, _) = config::load_config().map_err(|e| format!("Config error: {e}"))?;
+    let profile = connected_profile(&cfg, profile_name)?;
+    if config::is_profile_user(profile, &user) {
+        return client_from_profile(profile_name, state).map(|client| (client, None));
+    }
+
+    let password = held_run_as_password(state, profile_name, profile, &user)
+        .map_err(|needed| format!("{RUN_AS_PASSWORD_NEEDED}{needed}"))?;
+
+    let connection = config::run_as_connection(profile, &user, &password);
+    let client = SapClient::new(connection).map_err(|e| format!("Client error: {e}"))?;
+    Ok((client, Some(user)))
+}
+
+/// SAP refused the logon of a "Run as" user (HTTP 401). Forget the
+/// password that was sent, in this session and in the keyring, and return
+/// the message for the user.
+///
+/// SAP counts failed logons and locks a user after a few
+/// (`login/fails_to_user_lock`). A password kept after a 401 would be sent
+/// again on every Run, page turn and value-help fetch, so one wrong or
+/// expired password must stay one failed logon.
+fn run_as_logon_refused(
+    state: &AppState,
+    profile_name: &str,
+    user: &str,
+    error: &ODataError,
+) -> String {
+    state.run_as_passwords.forget(profile_name, user);
+    let remembered = config::load_config()
+        .ok()
+        .and_then(|(cfg, _)| {
+            cfg.connections
+                .get(profile_name)
+                .map(|profile| is_remembered_run_as_user(profile, user))
+        })
+        .unwrap_or(false);
+    let saved_copy = if remembered {
+        Some(forget_saved_run_as_password(profile_name, user))
+    } else {
+        None
+    };
+    run_as_refused_message(user, &error.to_string(), saved_copy)
+}
+
+/// `saved_copy`: None when no password was saved for the user, otherwise
+/// how deleting the saved one went.
+fn run_as_refused_message(
+    user: &str,
+    error: &str,
+    saved_copy: Option<Result<(), String>>,
+) -> String {
+    // The error's own hint is about the profile's password; this request
+    // did not use it.
+    let detail = sap_odata_core::client::strip_hint(error);
+    let dropped = match saved_copy {
+        None => format!("The password for {user} was discarded"),
+        Some(Ok(())) => format!(
+            "The password for {user} was discarded, and its saved copy deleted from the OS keyring,"
+        ),
+        Some(Err(e)) => format!(
+            "The password for {user} was discarded for this session (its saved copy could not be deleted from the OS keyring: {e}; use \"forget\" in the Run as dialog)"
+        ),
+    };
+    format!(
+        "{RUN_AS_LOGON_REFUSED}SAP refused the logon as {user}.\n{detail}\n  {dropped} so that it is not sent again: repeated failed logons lock a user. Check the password and the client, and that the user is not locked, then enter the password again."
+    )
+}
+
+/// The users "Run as" offers for a profile besides its own: the remembered
+/// ones (password in the OS keyring), then those typed in this session.
+#[tauri::command]
+fn list_run_as_users(
+    state: tauri::State<'_, AppState>,
+    profile_name: String,
+) -> Result<Vec<RunAsUser>, String> {
+    let (cfg, _) = config::load_config().map_err(|e| format!("Config error: {e}"))?;
+    let profile = connected_profile(&cfg, &profile_name)?;
+    let mut remembered: Vec<String> = profile
+        .run_as_users
+        .iter()
+        .map(|user| config::normalize_run_as_user(user))
+        .filter(|user| !user.is_empty() && !config::is_profile_user(profile, user))
+        .collect();
+    remembered.sort();
+    remembered.dedup();
+    let session_only: Vec<String> = state
+        .run_as_passwords
+        .users(&profile_name)
+        .into_iter()
+        .filter(|user| !remembered.contains(user) && !config::is_profile_user(profile, user))
+        .collect();
+    Ok(remembered
+        .into_iter()
+        .map(|username| RunAsUser {
+            username,
+            remembered: true,
+        })
+        .chain(session_only.into_iter().map(|username| RunAsUser {
+            username,
+            remembered: false,
+        }))
+        .collect())
+}
+
+/// Take a "Run as" user's password for this session and, when `remember`
+/// is set, save it in the OS keyring. `remember = false` for a user that
+/// was remembered deletes the saved copy: the checkbox is the truth. An
+/// empty `password` keeps the one already held and changes only that.
+/// Nothing is sent to SAP here; the next data request is the logon.
+#[tauri::command]
+fn set_run_as_user(
+    state: tauri::State<'_, AppState>,
+    profile_name: String,
+    username: String,
+    password: String,
+    remember: bool,
+) -> Result<RunAsOutcome, String> {
+    let (cfg, _) = config::load_config().map_err(|e| format!("Config error: {e}"))?;
+    let profile = connected_profile(&cfg, &profile_name)?;
+    let user = config::normalize_run_as_user(&username);
+    if user.is_empty() {
+        return Err("Enter a user name.".to_string());
+    }
+    if config::is_profile_user(profile, &user) {
+        return Err(format!(
+            "{user} is this profile's own user — pick it from the list instead."
+        ));
+    }
+    // No password typed: the user is already known, and only whether its
+    // password is remembered changes.
+    let password = if password.is_empty() {
+        held_run_as_password(&state, &profile_name, profile, &user)?
+    } else {
+        password
+    };
+
+    state.run_as_passwords.set(&profile_name, &user, &password);
+
+    let was_remembered = is_remembered_run_as_user(profile, &user);
+    let mut remembered = was_remembered;
+    let mut warning = None;
+    if remember {
+        match config::set_password_in_keyring(&profile_name, &user, &password) {
+            Ok(()) => match save_run_as_membership(&profile_name, &user, true) {
+                Ok(()) => remembered = true,
+                Err(e) => {
+                    // Without its list row a profile removal would not
+                    // find this keyring entry: take it back out.
+                    let _ = config::delete_password_from_keyring(&profile_name, &user);
+                    warning = Some(format!(
+                        "{user} is set for this session, but could not be remembered: {e}"
+                    ));
+                }
+            },
+            Err(e) => {
+                warning = Some(format!(
+                    "{user} is set for this session, but the password could not be saved in the OS keyring: {e}"
+                ));
+            }
+        }
+    } else if was_remembered {
+        match forget_saved_run_as_password(&profile_name, &user) {
+            Ok(()) => remembered = false,
+            Err(e) => {
+                warning = Some(format!(
+                    "{user} is set for this session, but the saved password could not be deleted: {e}"
+                ));
+            }
+        }
+    }
+
+    Ok(RunAsOutcome {
+        username: user,
+        remembered,
+        warning,
+    })
+}
+
+/// Drop a "Run as" user: the session password and, if remembered, the
+/// saved one with its list row.
+#[tauri::command]
+fn forget_run_as_user(
+    state: tauri::State<'_, AppState>,
+    profile_name: String,
+    username: String,
+) -> Result<String, String> {
+    let user = config::normalize_run_as_user(&username);
+    state.run_as_passwords.forget(&profile_name, &user);
+    let (cfg, _) = config::load_config().map_err(|e| format!("Config error: {e}"))?;
+    let profile = connected_profile(&cfg, &profile_name)?;
+    // The profile's own password has the same keyring key shape; it is
+    // never deleted from here.
+    if config::is_profile_user(profile, &user) {
+        return Err(format!(
+            "{user} is this profile's own user; its password belongs to the profile."
+        ));
+    }
+    if is_remembered_run_as_user(profile, &user) {
+        forget_saved_run_as_password(&profile_name, &user)
+            .map_err(|e| format!("Could not forget {user}: {e}"))?;
+    }
+    Ok(format!("Forgot {user}"))
 }
 
 /// Dispatch a `(profile_name, service_identifier)` pair to the right
@@ -1118,6 +1500,10 @@ async fn run_query(
     profile_name: String,
     service_path: String,
     params: QueryParams,
+    // "Run as": another user of the profile's system for this request.
+    // None, blank or the profile's own user = the profile's logon. Option
+    // so callers that don't pass it keep working.
+    run_as: Option<String>,
 ) -> CmdResult<serde_json::Value> {
     // Query execution always requires the network. Reject early with a
     // friendly message rather than letting the offline-source caller
@@ -1131,12 +1517,24 @@ async fn run_query(
         .assert_network_allowed()
         .map_err(|e| CommandError::msg(e.to_string()))?;
 
-    let client = client_from_profile(&profile_name, &state).map_err(CommandError::msg)?;
+    let (client, run_as_user) = client_for_data_request(&profile_name, run_as.as_deref(), &state)
+        .map_err(CommandError::msg)?;
+    // A refused logon of the "Run as" user gets its own handling and
+    // message; every other failure reads as before.
+    let failed = |context: &str, e: ODataError| -> CommandError {
+        let message = match (&run_as_user, &e) {
+            (Some(user), ODataError::AuthFailed(_)) => {
+                run_as_logon_refused(&state, &profile_name, user, &e)
+            }
+            _ => format!("{context}: {e}"),
+        };
+        CommandError::with_client(&client, message)
+    };
 
     let meta = client
         .fetch_metadata(&service_path)
         .await
-        .map_err(|e| CommandError::with_client(&client, format!("Metadata error: {e}")))?;
+        .map_err(|e| failed("Metadata error", e))?;
 
     let mut q = ODataQuery::new(&params.entity_set)
         .format("json")
@@ -1191,16 +1589,14 @@ async fn run_query(
             data: value,
             trace: client.diagnostics_snapshot(),
         }),
-        Err(e) => Err(CommandError::with_client(
-            &client,
-            format!("Query error: {e}"),
-        )),
+        Err(e) => Err(failed("Query error", e)),
     }
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn add_profile(
+    state: tauri::State<'_, AppState>,
     name: String,
     base_url: String,
     client: String,
@@ -1271,6 +1667,15 @@ fn add_profile(
         &username,
         !password.is_empty(),
     );
+    // Remembered "Run as" users belong to one system and client: they stay
+    // while the edit keeps both, and go (with their saved passwords) when
+    // the profile is pointed somewhere else.
+    let run_as = config::run_as_carry_over(
+        old_profile.as_ref(),
+        &base_url,
+        &client,
+        if browser_sso { "" } else { &username },
+    );
     let profile = config::ConnectionProfile {
         base_url,
         client,
@@ -1287,16 +1692,31 @@ fn add_profile(
         sso_delegate: sso && allow_sso_delegate.unwrap_or(false),
         aliases: existing_aliases,
         environment,
+        run_as_users: run_as.keep.clone(),
     };
     // Runs after the new config is saved, so a failed save never loses the
     // old credential.
     let remove_orphaned_keyring_entry = || -> Option<String> {
-        let user = carry.orphaned_keyring_user.as_deref()?;
-        config::delete_password_from_keyring(&name, user)
-            .err()
-            .map(|e| format!("could not remove the old keyring entry (user: {user}): {e}"))
+        // Passwords typed this session were for the profile as it was.
+        state.run_as_passwords.forget_profile(&name);
+        let run_as_warnings = config::delete_run_as_passwords(&name, &run_as.orphaned);
+        let own = carry.orphaned_keyring_user.as_deref().and_then(|user| {
+            config::delete_password_from_keyring(&name, user)
+                .err()
+                .map(|e| format!("the old keyring entry (user: {user}) — {e}"))
+        });
+        let failed: Vec<String> = own.into_iter().chain(run_as_warnings).collect();
+        (!failed.is_empty()).then(|| format!("could not remove {}", failed.join("; ")))
     };
     let with_warnings = |base: String, orphan_warning: Option<String>| -> String {
+        let base = if run_as.orphaned.is_empty() {
+            base
+        } else {
+            format!(
+                "{base}. System or client changed: forgot the remembered \"Run as\" user(s) {}",
+                run_as.orphaned.join(", ")
+            )
+        };
         let warnings: Vec<String> = fp_warning.iter().cloned().chain(orphan_warning).collect();
         if warnings.is_empty() {
             base
@@ -1551,6 +1971,13 @@ fn remove_profile(state: tauri::State<'_, AppState>, name: String) -> Result<Str
     {
         warnings.push(format!("password (user: {}) — {e}", profile.username));
     }
+    // "Run as": the saved passwords of other users, and the ones typed
+    // this session.
+    warnings.extend(config::delete_run_as_passwords(
+        &name,
+        &profile.run_as_users,
+    ));
+    state.run_as_passwords.forget_profile(&name);
     let key = browser_session_key(&profile.base_url, &profile.client, &profile.language);
     state.browser_sessions.lock().unwrap().remove(&key);
     // Also clear persisted browser session from keyring
@@ -1798,6 +2225,49 @@ mod tests {
     use tauri::webview::cookie;
 
     #[test]
+    fn run_as_passwords_are_per_profile_and_ignore_user_case() {
+        let store = RunAsPasswords::default();
+        store.set("DEV", "biz_user", "pw-dev");
+        store.set("QAS", "BIZ_USER", "pw-qas");
+        store.set("DEV", "Other", "pw-other");
+        assert_eq!(store.get("DEV", "BIZ_USER").as_deref(), Some("pw-dev"));
+        assert_eq!(store.get("DEV", " Biz_User ").as_deref(), Some("pw-dev"));
+        assert_eq!(store.get("QAS", "biz_user").as_deref(), Some("pw-qas"));
+        assert_eq!(store.get("PRD", "BIZ_USER"), None);
+        assert_eq!(store.users("DEV"), ["BIZ_USER", "OTHER"]);
+
+        store.forget("DEV", "biz_user");
+        assert_eq!(store.get("DEV", "BIZ_USER"), None);
+        assert_eq!(store.get("QAS", "BIZ_USER").as_deref(), Some("pw-qas"));
+
+        store.forget_profile("DEV");
+        assert!(store.users("DEV").is_empty());
+        assert_eq!(store.users("QAS"), ["BIZ_USER"]);
+    }
+
+    #[test]
+    fn refused_run_as_logon_says_what_happened_to_the_password() {
+        let error = "authentication failed: server returned 401 Unauthorized\n  SAP error: Anmeldung fehlgeschlagen\n  Hint: SAP refused the logon. Check the user, password and client (`profile add` stores a new password for the profile's user), and that the user is not locked in that client.";
+
+        let session_only = run_as_refused_message("BIZ_USER", error, None);
+        assert!(session_only.starts_with(RUN_AS_LOGON_REFUSED));
+        assert!(session_only.contains("SAP refused the logon as BIZ_USER."));
+        // SAP's own message stays; the hint about the profile's password
+        // does not apply to another user.
+        assert!(session_only.contains("SAP error: Anmeldung fehlgeschlagen"));
+        assert!(!session_only.contains("profile add"), "{session_only}");
+        assert!(!session_only.contains("Hint:"), "{session_only}");
+        assert!(session_only.contains("was discarded so that it is not sent again"));
+        assert!(!session_only.contains("keyring"), "{session_only}");
+
+        let saved = run_as_refused_message("BIZ_USER", error, Some(Ok(())));
+        assert!(saved.contains("its saved copy deleted from the OS keyring"));
+
+        let stuck = run_as_refused_message("BIZ_USER", error, Some(Err("locked".into())));
+        assert!(stuck.contains("could not be deleted from the OS keyring: locked"));
+    }
+
+    #[test]
     fn serialize_cookie_expires_roundtrips_through_parser() {
         // Build a cookie with a concrete Expires timestamp, serialize it with
         // our serializer, then parse it back with the same `cookie` crate
@@ -2007,6 +2477,9 @@ fn main() {
             get_annotations,
             describe_entity,
             run_query,
+            list_run_as_users,
+            set_run_as_user,
+            forget_run_as_user,
             resolve_value_list_reference,
             add_profile,
             save_service_offline,

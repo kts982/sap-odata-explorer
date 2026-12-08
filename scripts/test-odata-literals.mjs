@@ -250,6 +250,34 @@ check(
   `sap-odata -p DEV -s /sap/opu/odata4/x/0001 run People --key "'russellwhyte'" --select UserName --expand Trips`,
 );
 
+// "Run as": the copied command names the user, never a password, and the
+// backend's two password errors are told apart from every other error.
+const { sameSapUser, parseRunAsError } = await import(`file://${FORMAT_MODULE.replace(/\\/g, '/')}`);
+check(
+  'copy CLI: run-as user',
+  buildCliCommand('DEV', '/sap/opu/odata/sap/ZSRV', { entity_set: 'Orders', top: 5 }, 'BIZ_USER'),
+  'sap-odata -p DEV --user BIZ_USER -s /sap/opu/odata/sap/ZSRV run Orders --top 5',
+);
+check(
+  'copy CLI: no run-as user → no --user',
+  buildCliCommand('DEV', '/sap/opu/odata/sap/ZSRV', { entity_set: 'Orders', top: 5 }, null),
+  'sap-odata -p DEV -s /sap/opu/odata/sap/ZSRV run Orders --top 5',
+);
+check('same SAP user: case and blanks', sameSapUser(' biz_user ', 'BIZ_USER'), true);
+check('same SAP user: different', sameSapUser('BIZ_USER', 'DEVELOPER'), false);
+check('same SAP user: empty is nobody', [sameSapUser('', ''), sameSapUser(null, undefined)], [false, false]);
+check(
+  'run-as error: password needed',
+  parseRunAsError('RUN_AS_PASSWORD_NEEDED: Enter the password for BIZ_USER.'),
+  { kind: 'needed', text: 'Enter the password for BIZ_USER.' },
+);
+check(
+  'run-as error: logon refused keeps its lines',
+  parseRunAsError('RUN_AS_LOGON_REFUSED: SAP refused the logon as BIZ_USER.\nauthentication failed: server returned 401 Unauthorized'),
+  { kind: 'refused', text: 'SAP refused the logon as BIZ_USER.\nauthentication failed: server returned 401 Unauthorized' },
+);
+check('run-as error: any other error', parseRunAsError('Query error: server returned 403 Forbidden'), null);
+
 // "copy for AI" markdown.
 const { describeAsMarkdown } = await import(`file://${FORMAT_MODULE.replace(/\\/g, '/')}`);
 const md = describeAsMarkdown(

@@ -4,9 +4,12 @@
 // so cached DOM HTML can go stale when a tab is restored. Keep the raw query
 // payload instead and let tabs.js re-render it against the current settings.
 
-export function cacheQueryResult(tab, data, params, elapsedMs, asJson) {
+// `runAs`: the "Run as" user the rows were read as (null = the profile's
+// user). Kept with the rows, because the tab's user can change after.
+export function cacheQueryResult(tab, data, params, elapsedMs, asJson, runAs = null) {
   if (!tab) return;
   tab._lastQueryData = data;
+  tab._lastQueryRunAs = runAs || null;
   tab._lastQueryParams = params ? { ...params } : null;
   tab._lastQueryElapsed = elapsedMs || 0;
   tab._lastQueryAsJson = asJson === true;
@@ -19,6 +22,7 @@ export function clearQueryResultCache(tab) {
   tab._lastQueryParams = undefined;
   tab._lastQueryElapsed = undefined;
   tab._lastQueryAsJson = undefined;
+  tab._lastQueryRunAs = undefined;
   tab._resultsHtml = undefined;
   tab._expandedDataStore = {};
   tab._lastResultRows = null;

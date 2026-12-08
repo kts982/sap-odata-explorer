@@ -88,6 +88,14 @@ pub struct ConnectionProfile {
     /// and the CLI notes PRD on stderr; nothing else depends on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
+    /// Other users of this system that the desktop's "Run as" remembers.
+    /// Their passwords are in the OS keyring under profile + user, the same
+    /// key shape as the profile's own password; the keyring can't be listed,
+    /// so this list is what lets a profile removal or a re-point to another
+    /// system find and delete them. Names are stored in upper case (see
+    /// [`normalize_run_as_user`]) and never include the profile's own user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_as_users: Vec<String>,
 }
 
 /// Recognised [`ConnectionProfile::environment`] values.
@@ -397,6 +405,95 @@ pub fn profile_carry_over(
     }
 }
 
+/// Canonical form of a "Run as" user name. SAP user names are
+/// case-insensitive and stored in upper case, so `biz_user` and `BIZ_USER`
+/// are one user: one keyring entry, one row in the list.
+pub fn normalize_run_as_user(name: &str) -> String {
+    name.trim().to_uppercase()
+}
+
+/// Whether `name` is the profile's own user, for whom "Run as" is no
+/// override at all. Never true for an SSO profile (no user name).
+pub fn is_profile_user(profile: &ConnectionProfile, name: &str) -> bool {
+    let own = normalize_run_as_user(&profile.username);
+    !own.is_empty() && own == normalize_run_as_user(name)
+}
+
+/// Connection to the profile's system as another user: the profile's URL,
+/// client, language and TLS setting, with Basic credentials for `username`.
+/// Whatever the profile's own logon is (password, Windows SSO, Browser
+/// SSO), the other user logs on with user and password, as the CLI's
+/// `--user` / `--password` do.
+pub fn run_as_connection(
+    profile: &ConnectionProfile,
+    username: &str,
+    password: &str,
+) -> SapConnection {
+    SapConnection {
+        base_url: profile.base_url.clone(),
+        client: profile.client.clone(),
+        language: profile.language.clone(),
+        auth: AuthConfig::Basic {
+            username: username.to_string(),
+            password: password.to_string(),
+        },
+        insecure_tls: profile.insecure_tls,
+        sso_delegate: false,
+    }
+}
+
+/// What re-saving a profile does to its remembered "Run as" users
+/// ([`ConnectionProfile::run_as_users`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RunAsCarryOver {
+    /// Users the re-saved profile keeps.
+    pub keep: Vec<String>,
+    /// Users whose keyring entries to delete once the new config is saved.
+    pub orphaned: Vec<String>,
+}
+
+/// Decide the fate of a profile's remembered "Run as" users on a re-save
+/// (`old` = None for a new profile). They are users of one system and
+/// client: once the profile points at another base URL or client their
+/// passwords must not be sent there, so they are dropped and their keyring
+/// entries deleted. A language change keeps them.
+///
+/// A user who becomes the profile's own user leaves the list but is not
+/// reported as orphaned: its keyring key is the one the profile's password
+/// is now stored under.
+pub fn run_as_carry_over(
+    old: Option<&ConnectionProfile>,
+    new_base_url: &str,
+    new_client: &str,
+    new_username: &str,
+) -> RunAsCarryOver {
+    let Some(old) = old else {
+        return RunAsCarryOver::default();
+    };
+    let new_own = normalize_run_as_user(new_username);
+    let others = old
+        .run_as_users
+        .iter()
+        .filter(|user| normalize_run_as_user(user) != new_own)
+        .cloned()
+        .collect();
+    let same_target = crate::session::same_session_target(
+        &crate::session::connection_fingerprint(&old.base_url, &old.client, ""),
+        &crate::session::connection_fingerprint(new_base_url, new_client, ""),
+    );
+    if same_target {
+        RunAsCarryOver {
+            keep: others,
+            orphaned: Vec::new(),
+        }
+    } else {
+        RunAsCarryOver {
+            keep: Vec::new(),
+            orphaned: others,
+        }
+    }
+}
+
 /// Read a password from the OS keyring, distinguishing missing entries from
 /// real failures.
 ///
@@ -492,6 +589,21 @@ pub fn delete_password_from_keyring(profile_name: &str, username: &str) -> anyho
         Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(anyhow::anyhow!("failed to delete from keyring: {e}")),
     }
+}
+
+/// Delete the keyring passwords of "Run as" users a profile no longer has:
+/// the profile was removed, or re-pointed at another system (see
+/// [`run_as_carry_over`]). Returns one warning per entry that could not be
+/// deleted, for the caller to show; a missing entry is not a failure.
+pub fn delete_run_as_passwords(profile_name: &str, users: &[String]) -> Vec<String> {
+    users
+        .iter()
+        .filter_map(|user| {
+            delete_password_from_keyring(profile_name, user)
+                .err()
+                .map(|e| format!("\"Run as\" password (user: {user}) — {e}"))
+        })
+        .collect()
 }
 
 /// Resolve a connection profile into a SapConnection.
@@ -596,6 +708,7 @@ mod tests {
             sso_delegate: false,
             aliases: Default::default(),
             environment: None,
+            run_as_users: Vec::new(),
         }
     }
 
@@ -743,6 +856,98 @@ base_url = \"https://sap.corp\"
         );
     }
 
+    #[test]
+    fn run_as_user_names_are_one_user_whatever_the_case() {
+        assert_eq!(normalize_run_as_user("  biz_User "), "BIZ_USER");
+        let profile = basic("Developer", None);
+        assert!(is_profile_user(&profile, "DEVELOPER"));
+        assert!(is_profile_user(&profile, " developer "));
+        assert!(!is_profile_user(&profile, "BIZ_USER"));
+        // An SSO profile has no user name; nothing is "its own user".
+        let mut sso = basic("", None);
+        sso.sso = true;
+        assert!(!is_profile_user(&sso, ""));
+        assert!(!is_profile_user(&sso, "BIZ_USER"));
+    }
+
+    #[test]
+    fn run_as_connection_is_the_profiles_system_with_the_other_users_logon() {
+        let mut profile = basic("DEVELOPER", Some("dev-pw"));
+        profile.sso = true;
+        profile.sso_delegate = true;
+        let conn = run_as_connection(&profile, "BIZ_USER", "biz-pw");
+        assert_eq!(conn.base_url, "https://sap.corp");
+        assert_eq!(conn.client, "100");
+        assert_eq!(conn.language, "EN");
+        assert!(conn.insecure_tls);
+        // The other user logs on with user and password, whatever the
+        // profile's own logon is; no Kerberos delegation rides along.
+        assert!(!conn.sso_delegate);
+        match conn.auth {
+            AuthConfig::Basic { username, password } => {
+                assert_eq!(username, "BIZ_USER");
+                assert_eq!(password, "biz-pw");
+            }
+            other => panic!("expected Basic, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_as_users_stay_with_the_system_they_belong_to() {
+        assert_eq!(
+            run_as_carry_over(None, "https://sap.corp", "100", "u"),
+            RunAsCarryOver::default()
+        );
+        let mut old = basic("DEVELOPER", None);
+        old.run_as_users = vec!["BIZ1".into(), "BIZ2".into()];
+        // Same system and client (URL spelling aside): kept.
+        let c = run_as_carry_over(Some(&old), "HTTPS://sap.corp/", " 100 ", "DEVELOPER");
+        assert_eq!(c.keep, ["BIZ1", "BIZ2"]);
+        assert!(c.orphaned.is_empty());
+        // Another client or another host: their passwords are not for it.
+        let c = run_as_carry_over(Some(&old), "https://sap.corp", "200", "DEVELOPER");
+        assert!(c.keep.is_empty());
+        assert_eq!(c.orphaned, ["BIZ1", "BIZ2"]);
+        let c = run_as_carry_over(Some(&old), "https://qas.corp", "100", "DEVELOPER");
+        assert_eq!(c.orphaned, ["BIZ1", "BIZ2"]);
+    }
+
+    #[test]
+    fn run_as_user_who_becomes_the_profile_user_keeps_the_keyring_entry() {
+        let mut old = basic("DEVELOPER", None);
+        old.run_as_users = vec!["BIZ1".into(), "BIZ2".into()];
+        // The profile's password is saved under this key now: off the
+        // list, but never deleted as an orphan.
+        let c = run_as_carry_over(Some(&old), "https://sap.corp", "100", "biz1");
+        assert_eq!(c.keep, ["BIZ2"]);
+        assert!(c.orphaned.is_empty());
+        let c = run_as_carry_over(Some(&old), "https://qas.corp", "100", "biz1");
+        assert!(c.keep.is_empty());
+        assert_eq!(c.orphaned, ["BIZ2"]);
+    }
+
+    #[test]
+    fn run_as_users_round_trip_and_are_optional() {
+        // Configs written before 0.3 have no `run_as_users` key, and a
+        // profile without any does not write one.
+        let legacy: ConfigFile = toml::from_str(
+            "[connections.DEV]
+base_url = \"https://sap.corp\"
+",
+        )
+        .unwrap();
+        assert!(legacy.connections["DEV"].run_as_users.is_empty());
+        let written = toml::to_string_pretty(&legacy).unwrap();
+        assert!(!written.contains("run_as_users"), "{written}");
+
+        let mut with_users = legacy;
+        with_users.connections.get_mut("DEV").unwrap().run_as_users =
+            vec!["BIZ1".into(), "BIZ2".into()];
+        let written = toml::to_string_pretty(&with_users).unwrap();
+        let reread: ConfigFile = toml::from_str(&written).unwrap();
+        assert_eq!(reread.connections["DEV"].run_as_users, ["BIZ1", "BIZ2"]);
+    }
+
     /// Fails when `Cargo.toml` loses this platform's keyring feature and
     /// keyring falls back to its in-memory mock. Until 0.3 only
     /// `windows-native` was enabled, so macOS and Linux "stored" passwords
@@ -838,6 +1043,7 @@ base_url = \"https://sap.corp\"
                 sso_delegate: false,
                 aliases: BTreeMap::new(),
                 environment: None,
+                run_as_users: Vec::new(),
             },
         );
         let mut offline_profiles = BTreeMap::new();

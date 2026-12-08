@@ -677,7 +677,7 @@ fn response_error(
         let mut detail = path;
         push_sap_error(&mut detail, body);
         if let Some(hint) = response_hint(status, url, content_type, body, auth) {
-            detail.push_str(&format!("\n  Hint: {hint}"));
+            detail.push_str(&format!("{HINT_MARKER}{hint}"));
         }
         return ODataError::ServiceNotFound(detail);
     }
@@ -696,9 +696,22 @@ fn response_error(
     let mut detail = format!("server returned {status}");
     push_sap_error(&mut detail, body);
     if let Some(hint) = response_hint(status, url, content_type, body, auth) {
-        detail.push_str(&format!("\n  Hint: {hint}"));
+        detail.push_str(&format!("{HINT_MARKER}{hint}"));
     }
     ODataError::ResponseParse(detail)
+}
+
+/// What separates an error's detail from its troubleshooting hint.
+const HINT_MARKER: &str = "\n  Hint: ";
+
+/// An error message without its trailing `Hint:` line. For a caller that
+/// knows more about the request than [`response_hint`] can and adds its own
+/// advice: the desktop's "Run as" logs on as another user, where the 401
+/// hint's pointer to the profile's password would mislead.
+pub fn strip_hint(message: &str) -> &str {
+    message
+        .split_once(HINT_MARKER)
+        .map_or(message, |(detail, _)| detail)
 }
 
 fn auth_error_detail(
@@ -711,7 +724,7 @@ fn auth_error_detail(
     let mut detail = format!("server returned {status}");
     push_sap_error(&mut detail, body);
     if let Some(hint) = response_hint(status, url, content_type, body, auth) {
-        detail.push_str(&format!("\n  Hint: {hint}"));
+        detail.push_str(&format!("{HINT_MARKER}{hint}"));
     }
     detail
 }
@@ -1146,6 +1159,25 @@ mod tests {
             h.contains("entities -s"),
             "expected entity-set listing pointer, got: {h}"
         );
+    }
+
+    #[test]
+    fn strip_hint_keeps_the_detail_and_drops_the_hint() {
+        let err = response_error(
+            StatusCode::UNAUTHORIZED,
+            "https://example.com/sap/opu/odata/sap/ZMY_SVC/$metadata",
+            None,
+            "",
+            &basic_auth(),
+        )
+        .to_string();
+        assert!(err.contains("Hint: "), "{err}");
+        let stripped = strip_hint(&err);
+        assert!(stripped.contains("401"), "{stripped}");
+        assert!(!stripped.contains("Hint"), "{stripped}");
+        assert!(!stripped.contains("profile add"), "{stripped}");
+        // Nothing to strip: unchanged.
+        assert_eq!(strip_hint("server returned 500"), "server returned 500");
     }
 
     #[test]

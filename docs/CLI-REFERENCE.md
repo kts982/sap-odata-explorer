@@ -182,7 +182,7 @@ sap-odata profile add DEV \
 sap-odata profile remove DEV
 ```
 
-Removes the profile from `connections.toml`. Also clears the profile's keyring password (if basic auth) and any persisted Browser SSO session cookies.
+Removes the profile from `connections.toml`. Also clears the profile's keyring password (if basic auth), any persisted Browser SSO session cookies, and the passwords the desktop app's "Run as" remembered for other users of that system (`run_as_users` in the profile).
 
 #### `profile test`
 
@@ -626,7 +626,7 @@ The CLI surfaces SAP-specific hints alongside raw HTTP status codes. These are t
 | `Hint: The V4 service catalog refused the request.` | The `/IWFND/CONFIG` V4 catalog node is often inactive on customer systems | Pass the full `/sap/opu/odata4/...` service path with `-s` |
 | `browser sign-in incomplete; SAP or the IdP returned HTML instead of OData` | Browser SSO session expired / cookies stale | Run `sap-odata signout <profile>` then sign in again from the desktop app |
 | `server returned 500 ... — Hint: SAP returned a server-side error. Check /IWFND/ERROR_LOG, ST22, and backend application logs.` | Dump or application error in the backend | Use transaction `/IWFND/ERROR_LOG` for the gateway error, `ST22` for ABAP short dumps |
-| `authentication failed: server returned 401 Unauthorized` | SAP refused the logon: wrong user, password or client, or a locked user | Fix the profile (`profile add` stores a new password); for Windows SSO, check that the system accepts SPNEGO for your Windows user |
+| `authentication failed: server returned 401 Unauthorized` | SAP refused the logon: wrong user, password or client, or a locked user | Fix the profile (`profile add` stores a new password), or `--password` / `SAP_PASSWORD` when `--user` names another user; for Windows SSO, check that the system accepts SPNEGO for your Windows user |
 | `could not fetch the service catalog: V2 catalog: ...; V4 catalog: ...` | Every catalog request failed (auth, expired session, network, SICF node inactive) | The per-catalog reasons follow the colon; rerun with `--verbose` for the full HTTP trace |
 | `No services found.` | The catalog answered but nothing matched | Loosen `-f`; try without `--v4`/`--v2` |
 

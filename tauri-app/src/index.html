@@ -85,6 +85,9 @@
       <!-- Environment band: PRD / QAS profiles (set in the profile dialog) -->
       <div id="envBand" class="hidden px-4 py-0.5 text-[10px] font-mono uppercase tracking-widest text-center border-b"></div>
 
+      <!-- "Run as" band: this tab's data requests go out as another user -->
+      <div id="runAsBand" class="hidden px-4 py-0.5 text-[10px] font-mono tracking-wide text-center border-b bg-ox-amber/10 text-ox-amber border-ox-amber/40"></div>
+
       <!-- Service path display -->
       <div id="servicePathBar">
         <span id="servicePathVersion" class="text-[10px] px-1 py-px rounded-sm font-mono badge-v4"></span>
@@ -148,6 +151,34 @@
           <label class="list-only flex items-center gap-1 text-[10px] font-mono text-ox-dim cursor-pointer" title="Ask the server for the total row count ($count / $inlinecount) — can be slow on very large sets">
             <input id="qCount" type="checkbox" class="accent-ox-amber" /> count
           </label>
+          <div id="runAsWrap" class="relative">
+            <button id="btnRunAs" type="button" class="btn-ghost text-xs font-mono px-2 py-1 rounded-sm"
+              title="Run this tab's data requests as another user of this system, e.g. a business user with restricted roles">as <span id="runAsLabel">profile user</span> &#9662;</button>
+            <div id="runAsPopover" class="hidden absolute right-0 top-full mt-1 z-40 w-80 bg-ox-panel border border-ox-border rounded-md shadow-2xl text-xs">
+              <div class="px-3 py-2 border-b border-ox-border flex items-center justify-between">
+                <span class="text-[10px] uppercase tracking-widest text-ox-dim font-medium">Run data requests as</span>
+                <button id="btnRunAsClose" type="button" class="text-ox-dim hover:text-ox-text text-xs px-2 py-0.5 rounded-sm hover:bg-ox-hover">close</button>
+              </div>
+              <div id="runAsUserList" class="max-h-48 overflow-y-auto py-1"></div>
+              <div class="px-3 py-2 border-t border-ox-border space-y-2">
+                <label for="runAsUser" class="text-[10px] uppercase tracking-widest text-ox-dim font-medium block">Another user</label>
+                <div class="flex gap-2">
+                  <input id="runAsUser" type="text" placeholder="user" spellcheck="false" autocomplete="off"
+                    class="bg-ox-surface text-ox-text text-xs font-mono border border-ox-border rounded-sm px-2 py-1 w-1/2 outline-hidden" />
+                  <input id="runAsPassword" type="password" placeholder="password" autocomplete="new-password"
+                    class="bg-ox-surface text-ox-text text-xs font-mono border border-ox-border rounded-sm px-2 py-1 w-1/2 outline-hidden" />
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <label class="flex items-center gap-1.5 text-[11px] text-ox-text cursor-pointer" title="Save this user's password in the OS keyring, next to the profile's own, so it is there after a restart. Untick to keep it for this session only.">
+                    <input id="runAsRemember" type="checkbox" class="accent-ox-amber" /> Remember password
+                  </label>
+                  <button id="btnRunAsApply" type="button" class="btn-primary text-xs px-3 py-1 rounded-sm">Use</button>
+                </div>
+                <div id="runAsNote" class="hidden text-[11px] whitespace-pre-wrap"></div>
+                <div class="text-[10px] text-ox-dim leading-snug">Applies to this tab's data requests: Run, paging, row navigation and value help. Service search and the entity details keep the profile's logon.</div>
+              </div>
+            </div>
+          </div>
           <button id="btnRun" class="btn-primary text-xs px-3 py-1 rounded-sm">Run</button>
           <button id="btnJson" class="btn-ghost text-xs px-2.5 py-1 rounded-sm">{&thinsp;}</button>
           <button id="btnCopyUrl" class="btn-ghost text-xs px-2 py-1 rounded-sm" title="Copy OData URL">
@@ -172,6 +203,10 @@
         <span id="statSize"></span>
         <span class="text-ox-border">·</span>
         <span id="statTiming"></span>
+        <span id="statRunAs" class="hidden flex items-center gap-3" title="The user these rows were read as">
+          <span class="text-ox-border">·</span>
+          <span id="statRunAsUser" class="text-ox-amber font-mono"></span>
+        </span>
         <span id="statPager" class="hidden flex items-center gap-1">
           <span class="text-ox-border">·</span>
           <span id="statRange" class="text-ox-text"></span>

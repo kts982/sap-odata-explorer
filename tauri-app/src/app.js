@@ -113,6 +113,14 @@ import {
   testProfileModal,
 } from './addProfile.js';
 import { setStatus } from './status.js';
+import {
+  toggleRunAsPopover,
+  closeRunAsPopover,
+  applyRunAsForm,
+  pickRunAsUser,
+  forgetRunAsUser,
+  syncRememberToUser,
+} from './runAs.js';
 
 
 document.getElementById('profileSelect').addEventListener('change', (e) => {
@@ -125,6 +133,8 @@ document.getElementById('profileSelect').addEventListener('change', (e) => {
   // Responses still in flight for the previous profile must not land.
   invalidateTabRequests(tab);
   tab.profile = profile;
+  // A "Run as" user belongs to the system the tab was on.
+  tab.runAs = null;
   tab._lastDescribeInfo = null;
   tab._lastDescribeContext = null;
   tab.servicePath = null;
@@ -243,6 +253,10 @@ document.addEventListener('keydown', (e) => {
       hideAddProfileModal();
       return;
     }
+    if (!document.getElementById('runAsPopover').classList.contains('hidden')) {
+      closeRunAsPopover();
+      return;
+    }
     const nested = document.getElementById('nestedPanel');
     if (nested) { nested.remove(); return; }
     hideFilterTooltip();
@@ -274,6 +288,12 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && document.activeElement === document.getElementById('serviceInput')) {
     loadService();
   }
+
+  // Enter in the "Run as" user / password field → Use
+  if (e.key === 'Enter' && ['runAsUser', 'runAsPassword'].includes(document.activeElement?.id)) {
+    e.preventDefault();
+    applyRunAsForm();
+  }
 });
 
 // ══════════════════════════════════════════════════════════════
@@ -303,6 +323,16 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btnJson').addEventListener('click', () => executeQuery(true));
   document.getElementById('btnCopyUrl').addEventListener('click', copyODataUrl);
   document.getElementById('btnCopyCli').addEventListener('click', copyCliCommand);
+  document.getElementById('btnRunAs').addEventListener('click', toggleRunAsPopover);
+  document.getElementById('btnRunAsClose').addEventListener('click', closeRunAsPopover);
+  document.getElementById('btnRunAsApply').addEventListener('click', applyRunAsForm);
+  document.getElementById('runAsUser').addEventListener('input', syncRememberToUser);
+  // A click anywhere else closes the popover (its own rows re-render, so
+  // test the click's path, not where the target sits afterwards).
+  document.addEventListener('click', (e) => {
+    const wrap = document.getElementById('runAsWrap');
+    if (!e.composedPath().includes(wrap)) closeRunAsPopover();
+  });
   document.getElementById('btnFavPath').addEventListener('click', toggleFavoriteCurrentService);
   document.getElementById('btnPagePrev').addEventListener('click', () => goToPage('prev'));
   document.getElementById('btnPageNext').addEventListener('click', () => goToPage('next'));
@@ -430,6 +460,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const val = el.dataset.cellVal;
       const rect = el.getBoundingClientRect();
       showFilterTooltip(col, val, rect.left, rect.bottom);
+    } else if (action === 'run-as-forget') {
+      forgetRunAsUser(el.dataset.user);
+    } else if (action === 'run-as-pick') {
+      pickRunAsUser(el.dataset.user);
     } else if (action === 'replay-history') {
       replayHistory(parseInt(el.dataset.idx));
     } else if (action === 'clear-history') {

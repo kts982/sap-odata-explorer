@@ -18,6 +18,7 @@ import { safeHtml } from './html.js';
 import { getActiveTab } from './tabs.js';
 import { resetResultsArea, loadProfiles } from './services.js';
 import { clearTraceState } from './trace.js';
+import { updateRunAsUi } from './runAs.js';
 
 export function getProfileMeta(profileName) {
   return profileName ? (state.profileMap.get(profileName) || null) : null;
@@ -57,6 +58,9 @@ function updateEnvBand(profileName) {
 
 export function updateProfileAuthUi(profileName = state.currentProfile) {
   updateEnvBand(profileName);
+  // The "Run as" button and band depend on the profile too (hidden for
+  // offline buckets, labelled with the profile's user).
+  updateRunAsUi();
   const signInBtn  = document.getElementById('btnProfileSignIn');
   const signOutBtn = document.getElementById('btnProfileSignOut');
   const editBtn    = document.getElementById('btnEditProfile');
