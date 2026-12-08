@@ -606,6 +606,15 @@ impl CountingServer {
         )
     }
 
+    /// Accepts every request with an empty 200.
+    fn accepting() -> Self {
+        Self::start(
+            "HTTP/1.1 200 OK\r\n\
+             Content-Length: 0\r\n\
+             Connection: close\r\n\r\n",
+        )
+    }
+
     fn start(response: &'static str) -> Self {
         use std::io::{Read, Write};
         use std::sync::atomic::Ordering;
@@ -786,4 +795,78 @@ fn other_user_without_password_sends_nothing() {
     assert!(!out.status.success(), "must exit non-zero");
     assert!(err.contains("no password for user 'BIZ_USER'"), "{err}");
     assert_eq!(server.requests(), 0, "{err}");
+}
+
+/// `profile test` takes the global flags and env vars like every other
+/// command, so a profile without a stored password can be tested.
+#[test]
+fn profile_test_uses_a_given_password() {
+    let sb = Sandbox::new("nopw_profile_test");
+    let server = CountingServer::accepting();
+    write_profile_without_password(&sb, &server.url);
+
+    let out = sb
+        .cmd()
+        .env("NO_PROXY", "127.0.0.1")
+        .env("SAP_PASSWORD", "from-env")
+        .args(["profile", "test", NO_PASSWORD_PROFILE])
+        .output()
+        .expect("failed to spawn sap-odata");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("as DEVELOPER"), "{text}");
+    assert!(text.contains("Connection successful"), "{text}");
+    assert_eq!(server.requests(), 1, "{}", stderr(&out));
+
+    // The flag works too, and `--user` tests that user's logon.
+    let out = run_direct(
+        &sb,
+        &[
+            "--user",
+            "BIZ_USER",
+            "--password",
+            "from-flag",
+            "profile",
+            "test",
+            NO_PASSWORD_PROFILE,
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("as BIZ_USER"), "{}", stdout(&out));
+    assert_eq!(server.requests(), 2, "{}", stderr(&out));
+}
+
+#[test]
+fn profile_test_reports_a_refused_logon_after_one_request() {
+    let sb = Sandbox::new("profile_test_401");
+    let server = CountingServer::refusing();
+    write_profile_without_password(&sb, &server.url);
+    let out = run_direct(
+        &sb,
+        &[
+            "--password",
+            "from-flag",
+            "profile",
+            "test",
+            NO_PASSWORD_PROFILE,
+        ],
+    );
+    let err = stderr(&out);
+    assert!(!out.status.success(), "must exit non-zero");
+    assert!(err.contains(REFUSED_LOGON), "{err}");
+    assert!(!stdout(&out).contains("Connection successful"), "{err}");
+    assert_eq!(server.requests(), 1, "{err}");
+
+    // Another user without a password is refused before anything is sent.
+    let out = run_direct(
+        &sb,
+        &["--user", "BIZ_USER", "profile", "test", NO_PASSWORD_PROFILE],
+    );
+    assert!(!out.status.success(), "must exit non-zero");
+    assert!(
+        stderr(&out).contains("no password for user 'BIZ_USER'"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(server.requests(), 1, "nothing more was sent");
 }
