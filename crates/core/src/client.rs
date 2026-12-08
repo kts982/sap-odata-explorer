@@ -800,7 +800,9 @@ pub fn response_hint(
                 "Browser SSO session likely expired. Run `signout <profile>` and re-sign-in from the desktop app."
             }
             AuthConfig::Basic { .. } => {
-                "SAP refused the logon. Check the profile's user, password and client (`profile add` stores a new password), and that the user is not locked in that client."
+                // Also shown for `--user` / `--password`, where the user is
+                // not the profile's: say what `profile add` applies to.
+                "SAP refused the logon. Check the user, password and client (`profile add` stores a new password for the profile's user), and that the user is not locked in that client."
             }
             AuthConfig::Sso => {
                 "SAP refused the Windows SSO (SPNEGO) logon. `-v` shows what the server answered."
