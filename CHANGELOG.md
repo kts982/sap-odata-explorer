@@ -11,6 +11,10 @@ All notable changes to this project are documented here. Format loosely follows 
   - **A refused logon is not repeated.** When SAP answers 401 for the other user, the password is discarded, a saved copy included, and the next request asks for it again. Kept, it would be sent on every Run, page turn and value-help fetch, and enough failed logons lock a user (`login/fails_to_user_lock`).
   - Removing a profile deletes its remembered "Run as" passwords, in the desktop app and with `profile remove`. Pointing a profile at another system or client (`profile add`, `setup`, the edit dialog) drops them too: they are users of the system the profile pointed at before.
 
+### Changed
+
+- **The agent skill was checked against the CLI and rewritten** (`sap-odata skill`, `skills/sap-odata-cli/SKILL.md`). New: how to log on as another user (`--user`) without ever supplying or guessing a password, and that a logon SAP refused with 401 is never repeated; the offline library commands; how to refresh the skill from the installed CLI. The failure table quotes the CLI's actual messages and names no cause that SAP's own message does not state. `docs/CLI-REFERENCE.md` had the same stale spots (offline browsing listed as a roadmap item, the `profile list` columns, `profile add --env`) and a note on Git Bash rewriting `-s /sap/...` was added.
+
 ### Fixes
 
 - **The 401 hint no longer names the profile for another user's logon.** With `--user BIZ_USER` a refused logon still said to check "the profile's user, password and client", although neither the profile's user nor its password was sent. The hint now says to check the user, password and client, and that the user is not locked in that client.
