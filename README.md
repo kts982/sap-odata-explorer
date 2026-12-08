@@ -221,8 +221,9 @@ sap-odata skill --save .claude/skills/sap-odata-cli      # or per-project
 Re-run after upgrading the CLI. For other agents (Cursor, Codex, ...),
 `sap-odata skill` prints it; save it where your rules / `AGENTS.md` can
 reference it. On Windows PowerShell 5.1 use `--save` rather than `>`, which
-writes UTF-16. The skill assumes profiles already exist — agents are told to
-never run the interactive `setup` wizard and never to handle passwords.
+writes UTF-16. The skill assumes profiles already exist — agents are told
+never to run the interactive `setup` wizard, never to supply a password, and
+never to repeat a logon that SAP refused (repeated failed logons lock a user).
 
 ## Authentication
 

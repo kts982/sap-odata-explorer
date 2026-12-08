@@ -100,6 +100,8 @@ For commands that need `--service`, the CLI resolves the value in this order:
 
 Aliases are scoped per profile, so the same short name (`bp`, `so`) can point at different services on DEV vs QAS vs PRD.
 
+Git Bash on Windows rewrites an argument that starts with `/` into a Windows path, so `-s /sap/opu/odata/...` reaches the CLI as `C:/Program Files/Git/sap/opu/odata/...` and fails with `could not resolve service 'C:/Program Files/Git/sap/...'`. Prefix the command with `MSYS_NO_PATHCONV=1` there. PowerShell and cmd are not affected.
+
 ## Output formats
 
 Default output is a compact table (via `comfy-table`). Pass `--json` to get a structured JSON dump suitable for pipelines:
@@ -132,7 +134,7 @@ Manage saved connection profiles.
 sap-odata profile list
 ```
 
-Shows each profile with its base URL, client, language, auth mode, and the password column. The password column is one of:
+Shows each profile with its environment tier, base URL, client, language, user, and the password column. The password column is one of:
 
 - `Browser SSO` — interactive SAML / OIDC sign-in handled by the desktop app; no stored password.
 - `SSO (Windows)` — Kerberos / SPNEGO; no stored password.
@@ -157,6 +159,7 @@ Non-interactive alternative to `setup`. Good for scripting.
 | `--sso-delegate` | — | Allow Kerberos delegation when `--sso` is set (server can impersonate the user to downstream backends). Off by default; only enable for reverse-proxy → Gateway → backend R/3 setups that need multi-hop auth. |
 | `--plaintext` | — | Store password in the config file instead of the keyring (not recommended) |
 | `--portable` | — | Write the config next to the executable (portable install) |
+| `--env <DEV\|QAS\|PRD>` | — | Landscape tier; `none` clears it, and a re-run without the flag keeps the current value. PRD profiles are marked in the desktop app and noted on stderr when used. |
 
 > Browser SSO isn't available on `profile add` directly — use `setup` or create the profile from the desktop app, which handles the interactive sign-in and cookie capture.
 >
@@ -454,11 +457,10 @@ Cached services live in buckets ("offline profiles") stored under
 `{config}/offline/<bucket-slug>/<service_id>.edmx` next to `connections.toml`
 (`sap-odata profile where` prints the config location).
 
-**Browsing cached services (entities / describe / lint / annotations) is
-currently a desktop-app feature** — select the `[OFFLINE]` profile there. The
-CLI manages the library; the cached files themselves are plain EDMX XML, so
-any XML-capable tool can read them directly. CLI-side offline browsing is a
-roadmap item.
+Cached services can be browsed (entities / describe / lint / annotations) in
+the desktop app — select the `[OFFLINE]` profile there — and on the CLI: see
+[Browsing an offline bucket](#browsing-an-offline-bucket). The cached files
+themselves are plain EDMX XML, so any XML-capable tool can read them directly.
 
 #### `offline save`
 
@@ -631,8 +633,8 @@ The CLI surfaces SAP-specific hints alongside raw HTTP status codes. These are t
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `service not found: /sap/opu/odata/... — Hint: The OData service path may be wrong, inactive, or not registered in /IWFND/MAINT_SERVICE.` | Service exists in the backend but isn't activated in Gateway | Add it via `/IWFND/MAINT_SERVICE` (transaction) |
-| `server returned 404 Not Found` + `SAP error: Resource not found for …` | The service answered and did not find what the request names: no entity has that `--key`, or the service has no such entity set. For a V4 service the actual message can be on the `SAP detail:` line | Check the key value, or list the sets with `entities -s <svc>` |
+| `service not found: /sap/opu/odata/...` + `SAP error: No service found for namespace …` (V4: `Service group '…' not published`) | SAP Gateway has no service under that path: the path or its version is wrong, or the service is not activated on this system. The message does not say which | Compare the path with `services`; if it is right, activate the service in `/IWFND/MAINT_SERVICE` (V2) or publish the group in `/IWFND/V4_ADMIN` (V4) |
+| `server returned 404 Not Found` + `SAP error: Resource not found for …` | The service answered and did not find what the request names: no entity has that `--key`, or the service has no such entity set. For a V4 service the actual message can be on the `SAP detail:` line | Check the key value, or list the sets with `-s <svc> entities` |
 | `server returned 403 Forbidden` + `SAP error: …` | The logon worked and SAP refused this request; its message says why. SAP uses 403 for more than missing authorisations (a set readable only via navigation, an unknown service path, CSRF), so the CLI doesn't guess | Read SAP's message; the hint names the message (SE91) or exception class (SE24). If it is an authorisation failure, SU53 on the backend shows the failed check |
 | `… can only be accessed by navigation or expand` | The entity set is readable only through its parent (`$expand` / navigation), e.g. RAP draft administrative data | Query the parent with `--expand` instead; `verify` skips these sets |
 | `Hint: The V4 service catalog refused the request.` | The `/IWFND/CONFIG` V4 catalog node is often inactive on customer systems | Pass the full `/sap/opu/odata4/...` service path with `-s` |
