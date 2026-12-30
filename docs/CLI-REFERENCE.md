@@ -439,7 +439,7 @@ Smoke-test every entity set in a service. Issues a small `$top` GET against each
 
 | Flag | Purpose |
 |---|---|
-| `--quick` | Just list entity sets, skip the per-set probe |
+| `--quick` | Just list entity sets, skip the per-set probe; they are reported as NOT PROBED (`"status": "not_probed"` in JSON) |
 | `--top <n>` | `$top` to use on each probe (default `1`) |
 | `--json` | Emit results as a JSON array instead of a table |
 
@@ -448,7 +448,7 @@ sap-odata -p DEV -s API_BUSINESS_PARTNER verify
 sap-odata -p DEV -s API_BUSINESS_PARTNER verify --top 5 --json
 ```
 
-Exit code is `0` when every probe succeeded, `1` if any probe failed. SAP V4 framework sets (`SAP__*`, `__*` prefixes) are left out — they're runtime plumbing, not part of the data model under test. Sets the metadata marks as readable only through navigation or `$expand` (V2 `sap:addressable="false"`, V4 `Capabilities.ReadRestrictions` `Readable=false` — RAP's `I_DraftAdministrativeData`, for one) are listed as SKIP (`"status": "skipped"` in JSON) and not probed: SAP refuses a direct read of them with 403 for every user, so probing would report a failure the service is designed to give.
+Exit code is `0` when every probe succeeded, `1` if any probe failed. A refused logon (401) ends the probing, because SAP locks a user after a few of them: that set is a FAIL and the remaining ones are NOT PROBED. SAP V4 framework sets (`SAP__*`, `__*` prefixes) are left out — they're runtime plumbing, not part of the data model under test. Sets the metadata marks as readable only through navigation or `$expand` (V2 `sap:addressable="false"`, V4 `Capabilities.ReadRestrictions` `Readable=false` — RAP's `I_DraftAdministrativeData`, for one) are listed as SKIP (`"status": "skipped"` in JSON) and not probed: SAP refuses a direct read of them with 403 for every user, so probing would report a failure the service is designed to give.
 
 ### `offline`
 

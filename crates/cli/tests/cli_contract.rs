@@ -587,42 +587,47 @@ fn metadata_commands_work_against_an_offline_bucket() {
 //
 // SAP locks a user after a few refused password logons, so no command may
 // spend two of them. The "SAP system" here is a listener inside the test
-// process that gives every request the same answer and counts what it gets.
+// process that records what it gets.
 
-/// A local server that counts the requests it receives.
+/// A local server that records the target (path and query) of every request.
 struct CountingServer {
     url: String,
-    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    targets: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl CountingServer {
     /// Refuses every logon with 401, as SAP does for a wrong password.
     fn refusing() -> Self {
-        Self::start(
-            "HTTP/1.1 401 Unauthorized\r\n\
-             WWW-Authenticate: Basic realm=\"SAP NetWeaver\"\r\n\
-             Content-Length: 0\r\n\
-             Connection: close\r\n\r\n",
-        )
+        Self::start(|_| (401, String::new()))
     }
 
     /// Accepts every request with an empty 200.
     fn accepting() -> Self {
-        Self::start(
-            "HTTP/1.1 200 OK\r\n\
-             Content-Length: 0\r\n\
-             Connection: close\r\n\r\n",
-        )
+        Self::start(|_| (200, String::new()))
     }
 
-    fn start(response: &'static str) -> Self {
+    /// Serves a V4 service with the entity sets First, Second and Third
+    /// below any path. The logon is refused from `Second` on if asked for.
+    fn service(refuse_second: bool) -> Self {
+        Self::start(move |target| {
+            let path = target.split('?').next().unwrap_or(target);
+            if path.ends_with("/$metadata") {
+                (200, THREE_SETS_EDMX.to_string())
+            } else if refuse_second && path.ends_with("/Second") {
+                (401, String::new())
+            } else {
+                (200, r#"{"value":[{"ID":"1"}]}"#.to_string())
+            }
+        })
+    }
+
+    fn start(respond: impl Fn(&str) -> (u16, String) + Send + 'static) -> Self {
         use std::io::{Read, Write};
-        use std::sync::atomic::Ordering;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = requests.clone();
+        let targets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let received = targets.clone();
         // Detached: it ends with the test process.
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -640,15 +645,40 @@ impl CountingServer {
                     // A connection that sent nothing is not a logon attempt.
                     continue;
                 }
-                counter.fetch_add(1, Ordering::SeqCst);
-                let _ = stream.write_all(response.as_bytes());
+                let head = String::from_utf8_lossy(&head);
+                let target = head.split(' ').nth(1).unwrap_or("").to_string();
+                let (status, body) = respond(&target);
+                received.lock().unwrap().push(target);
+                let challenge = if status == 401 {
+                    "WWW-Authenticate: Basic realm=\"SAP NetWeaver\"\r\n"
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Status\r\n{challenge}\
+                     Content-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
             }
         });
-        Self { url, requests }
+        Self { url, targets }
     }
 
     fn requests(&self) -> usize {
-        self.requests.load(std::sync::atomic::Ordering::SeqCst)
+        self.targets.lock().unwrap().len()
+    }
+
+    /// The requests below `service`, relative to it.
+    fn requests_below(&self, service: &str) -> Vec<String> {
+        let targets = self.targets.lock().unwrap();
+        targets
+            .iter()
+            .filter_map(|t| t.strip_prefix(service)?.strip_prefix('/'))
+            .filter(|rest| !rest.is_empty() && !rest.starts_with('?'))
+            .map(str::to_string)
+            .collect()
     }
 }
 
@@ -716,6 +746,106 @@ fn service_name_lookup_stops_after_one_refused_logon() {
     assert!(!err.contains("Use a full path"), "{err}");
     assert_eq!(server.requests(), 1, "{err}");
 }
+
+// ── verify ──
+
+const V4_SERVICE: &str = "/sap/opu/odata4/sap/zsrv/srvd/sap/zsrv/0001";
+
+const THREE_SETS_EDMX: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx Version="4.0" xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx">
+  <edmx:DataServices>
+    <Schema Namespace="zsrv" xmlns="http://docs.oasis-open.org/odata/ns/edm">
+      <EntityType Name="T">
+        <Key><PropertyRef Name="ID"/></Key>
+        <Property Name="ID" Type="Edm.String" Nullable="false"/>
+      </EntityType>
+      <EntityContainer Name="Container">
+        <EntitySet Name="First" EntityType="zsrv.T"/>
+        <EntitySet Name="Second" EntityType="zsrv.T"/>
+        <EntitySet Name="Third" EntityType="zsrv.T"/>
+      </EntityContainer>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>
+"#;
+
+/// Run a command on a service of the local server.
+fn run_on(sb: &Sandbox, server: &CountingServer, service: &str, args: &[&str]) -> Output {
+    let mut all = vec!["--url", &server.url, "--user", "u", "--password", "p"];
+    all.extend_from_slice(&["-s", service]);
+    all.extend_from_slice(args);
+    run_direct(sb, &all)
+}
+
+/// `(set, status)` of every entry `verify --json` printed.
+fn verify_statuses(out: &Output) -> Vec<(String, String)> {
+    let entries: Vec<serde_json::Value> = serde_json::from_str(&stdout(out)).unwrap();
+    let text = |e: &serde_json::Value, key: &str| e[key].as_str().unwrap().to_string();
+    entries
+        .iter()
+        .map(|e| (text(e, "set"), text(e, "status")))
+        .collect()
+}
+
+fn statuses(expected: [&str; 3]) -> Vec<(String, String)> {
+    ["First", "Second", "Third"]
+        .iter()
+        .zip(expected)
+        .map(|(set, status)| (set.to_string(), status.to_string()))
+        .collect()
+}
+
+#[test]
+fn verify_probes_every_set() {
+    let sb = Sandbox::new("verify_ok");
+    let server = CountingServer::service(false);
+    let out = run_on(&sb, &server, V4_SERVICE, &["verify", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(verify_statuses(&out), statuses(["ok", "ok", "ok"]));
+}
+
+#[test]
+fn verify_stops_after_a_refused_logon() {
+    let sb = Sandbox::new("verify_401");
+    let server = CountingServer::service(true);
+    let out = run_on(&sb, &server, V4_SERVICE, &["verify", "--json"]);
+    assert!(!out.status.success(), "must exit non-zero");
+    assert_eq!(
+        verify_statuses(&out),
+        statuses(["ok", "fail", "not_probed"])
+    );
+    assert!(
+        stderr(&out).contains("refused the logon"),
+        "{}",
+        stderr(&out)
+    );
+    let requests = server.requests_below(V4_SERVICE);
+    assert!(
+        !requests.iter().any(|r| r.starts_with("Third")),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn verify_quick_does_not_claim_the_sets_work() {
+    let sb = Sandbox::new("verify_quick");
+    let server = CountingServer::service(true);
+    let out = run_on(&sb, &server, V4_SERVICE, &["verify", "--quick", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(verify_statuses(&out), statuses(["not_probed"; 3]));
+    let requests = server.requests_below(V4_SERVICE);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(requests[0].starts_with("$metadata"), "{requests:?}");
+
+    let out = run_on(&sb, &server, V4_SERVICE, &["verify", "--quick"]);
+    assert!(
+        stderr(&out).contains("0 OK · 0 FAIL · 3 not probed (0 sets probed)"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+// ── run ──
 
 // ── a profile without a saved password ──
 //
