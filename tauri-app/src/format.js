@@ -223,7 +223,7 @@ export function buildCliCommand(profile, servicePath, rawParams, runAs = null) {
   if (runAs) parts.push('--user', shellArg(runAs));
   parts.push('-s', shellArg(servicePath), 'run', shellArg(params.entity_set));
   const opt = (flag, v) => {
-    if (v !== null && v !== undefined && v !== '') parts.push(flag, shellArg(v));
+    if (isGiven(v)) parts.push(flag, shellArg(v));
   };
   opt('--key', params.key);
   opt('--select', params.select);
@@ -232,6 +232,7 @@ export function buildCliCommand(profile, servicePath, rawParams, runAs = null) {
   opt('--orderby', params.orderby);
   opt('--top', params.top);
   opt('--skip', params.skip);
+  if (params.count) parts.push('--count');
   return parts.join(' ');
 }
 
@@ -305,8 +306,14 @@ export function encodeKeyPath(key) {
     .replace(/%2C/g, ',');
 }
 
-// Service-relative URL of a query-bar request ("copy URL").
-export function buildQueryUrl(servicePath, rawParams) {
+// $top and $skip can be 0, which is not the same as leaving them out.
+export function isGiven(v) {
+  return v !== null && v !== undefined && v !== '';
+}
+
+// Service-relative URL of a query-bar request ("copy URL"). `version`
+// ('V2' | 'V4') decides how the count is asked for.
+export function buildQueryUrl(servicePath, rawParams, version) {
   if (!servicePath || !rawParams) return '';
   const params = effectiveQueryParams(rawParams);
   const parts = [];
@@ -314,8 +321,9 @@ export function buildQueryUrl(servicePath, rawParams) {
   if (params.filter)  parts.push(`$filter=${encodeURIComponent(params.filter)}`);
   if (params.expand)  parts.push(`$expand=${encodeURIComponent(params.expand)}`);
   if (params.orderby) parts.push(`$orderby=${encodeURIComponent(params.orderby)}`);
-  if (params.top)     parts.push(`$top=${params.top}`);
-  if (params.skip)    parts.push(`$skip=${params.skip}`);
+  if (isGiven(params.top))  parts.push(`$top=${params.top}`);
+  if (isGiven(params.skip)) parts.push(`$skip=${params.skip}`);
+  if (params.count)   parts.push(version === 'V2' ? '$inlinecount=allpages' : '$count=true');
   const key = params.key ? `(${encodeKeyPath(params.key)})` : '';
   const qs = parts.length ? '?' + parts.join('&') : '';
   return `${servicePath}/${params.entity_set}${key}${qs}`;
@@ -405,36 +413,63 @@ export function extractTotalCount(data) {
   return raw === undefined || raw === null || Number.isNaN(n) ? null : n;
 }
 
-// `$skiptoken` of a server-driven next link (V4 `@odata.nextLink`, V2
-// `d.__next`), or null when the server didn't page.
-export function nextSkiptoken(data) {
+// Where a server-driven next link (V4 `@odata.nextLink`, V2 `d.__next`)
+// continues, or null when the server sent none. The link's other options
+// repeat the query.
+export function nextLinkPosition(data) {
   if (!data || typeof data !== 'object') return null;
   const link = data['@odata.nextLink'] ?? (data.d && data.d.__next);
   if (typeof link !== 'string') return null;
-  const m = /[?&]\$skiptoken=([^&]*)/.exec(link);
-  return m ? decodeURIComponent(m[1]) : null;
+  const option = name => {
+    const m = new RegExp(`[?&](?:\\$|%24)${name}=([^&]*)`).exec(link);
+    return m ? decodeURIComponent(m[1]) : null;
+  };
+  const skip = option('skip');
+  return { skiptoken: option('skiptoken'), skip: skip === null ? null : Number(skip) };
 }
 
 // Paging state for the stats bar, from the response and the params that
-// produced it. `offset` is known from $skip, or from a numeric
-// $skiptoken (SAP's RAP tokens are row offsets).
-export function pagingInfo(data, params, rowCount) {
+// produced it. `page` is the position the rows were reached at with prev /
+// next: { offset, trail }, null for a query typed into the bar.
+//   offset — rows before the first one shown. Without `page` it is $skip, or
+//     a numeric $skiptoken (SAP's RAP tokens are row numbers); null when the
+//     request started at a token that is no row number.
+//   next / prev — the position to request, null when there is none:
+//     { skip, skiptoken, offset, trail }.
+//   trail — the positions passed on the way here, oldest first. A token
+//     cannot be counted back from, and a server may return fewer rows than
+//     $top, so "prev" goes back to the position itself.
+export function pagingInfo(data, params, rowCount, page = null) {
   const total = extractTotalCount(data);
-  const token = nextSkiptoken(data);
-  const pageSize = params.top || rowCount;
-  const tokenOffset = params.skiptoken && /^\d+$/.test(params.skiptoken) ? Number(params.skiptoken) : null;
-  const offset = params.skip || tokenOffset || 0;
-  const hasMore = token !== null
-    || (total !== null ? offset + rowCount < total : !!params.top && rowCount === params.top);
-  return {
-    offset,
-    rowCount,
-    total,
-    nextSkiptoken: token,
-    nextSkip: token === null && hasMore ? offset + pageSize : null,
-    prevSkip: offset > 0 && (params.skip || tokenOffset !== null) ? Math.max(0, offset - pageSize) : null,
-    hasMore,
-  };
+  const link = nextLinkPosition(data);
+  const token = params.skiptoken || null;
+  const typedOffset = token === null ? params.skip || 0 : /^\d+$/.test(token) ? Number(token) : null;
+  const offset = page ? page.offset : typedOffset;
+  const trail = page ? page.trail : [];
+
+  // Without a next link: the total tells, else a full page suggests more.
+  // Rows continue after the last one received, which can be before $top.
+  const moreByCount = offset !== null && rowCount > 0
+    && (total !== null ? offset + rowCount < total : rowCount === params.top);
+  let next = null;
+  if (link || moreByCount) {
+    const nextOffset = offset === null ? null : offset + rowCount;
+    next = {
+      skip: link && (link.skiptoken !== null || link.skip !== null) ? link.skip : nextOffset,
+      skiptoken: link ? link.skiptoken : null,
+      offset: nextOffset,
+      trail: [...trail, { skip: params.skip ?? null, skiptoken: token, offset }],
+    };
+  }
+
+  let prev = null;
+  if (trail.length > 0) {
+    prev = { ...trail[trail.length - 1], trail: trail.slice(0, -1) };
+  } else if (offset > 0) {
+    const skip = Math.max(0, offset - (params.top || rowCount || offset));
+    prev = { skip, skiptoken: null, offset: skip, trail: [] };
+  }
+  return { offset, rowCount, total, next, prev };
 }
 
 // Rows as delimited text (TSV for pasting into Excel, CSV). Columns are

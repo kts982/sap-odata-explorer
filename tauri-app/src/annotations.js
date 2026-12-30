@@ -24,6 +24,7 @@ import { timedInvoke } from './api.js';
 let _aiAnnotations = [];
 let _aiActiveNamespaces = new Set(); // empty = show all
 const _aiCache = new Map();
+let _aiSeq = 0; // counts openings: only the last one may fill the list
 
 export function renderAnnotationBadge(summary) {
   const el = document.getElementById('annotationBadge');
@@ -57,6 +58,8 @@ export async function openAnnotationInspector() {
   subtitle.textContent = state.currentServicePath;
   search.value = '';
   _aiActiveNamespaces = new Set();
+  _aiAnnotations = [];
+  const seq = ++_aiSeq;
   const cacheKey = `${state.currentProfile}::${state.currentServicePath}`;
   let annotations = _aiCache.get(cacheKey);
   if (!annotations) {
@@ -67,7 +70,9 @@ export async function openAnnotationInspector() {
         servicePath: state.currentServicePath,
       });
       _aiCache.set(cacheKey, annotations);
+      if (seq !== _aiSeq) return;
     } catch (e) {
+      if (seq !== _aiSeq) return;
       results.innerHTML = safeHtml`<div class="p-4 text-ox-red text-[11px]">Could not load annotations:\n${String(e)}</div>`;
       return;
     }

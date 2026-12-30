@@ -6,11 +6,14 @@
 
 // `runAs`: the "Run as" user the rows were read as (null = the profile's
 // user). Kept with the rows, because the tab's user can change after.
-export function cacheQueryResult(tab, data, params, elapsedMs, asJson, runAs = null) {
+// `page`: where the rows sit when they were reached with prev / next
+// (see pagingInfo in format.js).
+export function cacheQueryResult(tab, data, params, elapsedMs, asJson, runAs = null, page = null) {
   if (!tab) return;
   tab._lastQueryData = data;
   tab._lastQueryRunAs = runAs || null;
   tab._lastQueryParams = params ? { ...params } : null;
+  tab._lastQueryPage = page;
   tab._lastQueryElapsed = elapsedMs || 0;
   tab._lastQueryAsJson = asJson === true;
   tab._resultsHtml = undefined;
@@ -20,6 +23,7 @@ export function clearQueryResultCache(tab) {
   if (!tab) return;
   tab._lastQueryData = undefined;
   tab._lastQueryParams = undefined;
+  tab._lastQueryPage = undefined;
   tab._lastQueryElapsed = undefined;
   tab._lastQueryAsJson = undefined;
   tab._lastQueryRunAs = undefined;

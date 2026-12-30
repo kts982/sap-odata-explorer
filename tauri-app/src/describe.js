@@ -23,6 +23,16 @@ import {
   renderFioriReadinessBadge,
 } from './fiori.js';
 
+// No entity described: the panel, the SAP View bars and the readiness badge
+// of the previous one go away.
+export function clearDescribe() {
+  document.getElementById('describePanel').classList.add('hidden');
+  renderSelectionFieldsBar(null);
+  renderFioriColsButton(null);
+  renderFioriFilterButton(null);
+  renderFioriReadinessBadge(null);
+}
+
 export function renderDescribe(info) {
   const panel = document.getElementById('describePanel');
   panel.classList.remove('hidden');

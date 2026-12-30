@@ -103,6 +103,8 @@ The escape boundary is **parser keeps data intact → renderer escapes**. The pa
 
 Run both before any change touching the parser or `tauri-app/src/html.js`.
 
+`node scripts/test-app-state.mjs` runs the real `app.js` in Node against a stand-in page and backend (`scripts/lib/app-harness.mjs`). Run it for any change to tabs, requests, paging or the query bar. A backend answer can be held back there and delivered after the user has moved on, which is how to test that a late answer does not show up in the wrong place.
+
 ## What's welcome
 
 - Bug fixes

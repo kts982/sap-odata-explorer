@@ -5,8 +5,7 @@
 // Common.ValueListReferences, or both — the variant pill bar lets the
 // user switch between them. Reference variants resolve lazily through
 // the Tauri `resolve_value_list_reference` command and the result is
-// memoised in `_vlResolveCache` (per absolute URL) so reopens stay
-// instant.
+// memoised in `_vlResolveCache` so reopens stay instant.
 //
 // Module-level mutables (`_vl*`) are intentionally not in state.js —
 // they're picker-private and have no readers outside this module.
@@ -30,9 +29,17 @@ let _vlActiveProperty = null;
 let _vlActiveValueList = null;
 let _vlActiveServicePath = null;
 // Cache resolved references across opens so reopening the same F4 is
-// instant. Key: absolute reference URL (NOT property name — the same
-// F4 can back many properties).
+// instant. The reference URL alone is no key: it is relative to the service,
+// the same one exists on every system, and the mapping is per property.
 const _vlResolveCache = new Map();
+function vlCacheKey(url, propertyName) {
+  return JSON.stringify([state.currentProfile, state.currentServicePath, propertyName, url]);
+}
+// Counts up with everything that makes an answer still on its way stale:
+// opening, closing, another variant, another fetch.
+let _vlSeq = 0;
+// Rows on screen, for the pick handler.
+let _vlRows = null;
 
 // Known variants for the active property, in the order they appear in
 // the modal's pill bar. Two kinds:
@@ -40,7 +47,7 @@ const _vlResolveCache = new Map();
 //   { kind: 'reference', url, label, resolved?: { value_list, resolved_service_path } }
 // Reference variants are resolved lazily the first time they're
 // selected; the result is memoized both here AND in the long-lived
-// _vlResolveCache (keyed by URL) so reopens stay instant.
+// _vlResolveCache so reopens stay instant.
 let _vlVariants = [];
 let _vlActiveVariantIndex = 0;
 
@@ -80,7 +87,7 @@ export async function openValueListPicker(propertyName) {
     // Label = the human-sensible chunk of the reference URL (the F4
     // service name), e.g. "c_travelexpensebpgeneralvh".
     const label = vlReferenceLabel(url);
-    const cached = _vlResolveCache.get(url);
+    const cached = _vlResolveCache.get(vlCacheKey(url, prop.name));
     _vlVariants.push({
       kind: 'reference',
       url,
@@ -122,6 +129,11 @@ function vlReferenceLabel(url) {
 // active ValueList.
 export async function selectVariant(index) {
   if (!_vlVariants[index]) return;
+  const seq = ++_vlSeq;
+  _vlRows = null;
+  // Until the variant is ready, Fetch has nothing to read from.
+  _vlActiveValueList = null;
+  _vlActiveServicePath = null;
   _vlActiveVariantIndex = index;
   const variant = _vlVariants[index];
   const tab = getActiveTab();
@@ -155,6 +167,7 @@ export async function selectVariant(index) {
     filter.value = '';
     results.innerHTML = '<div class="p-4 text-ox-dim text-[11px]">Resolving value-help service…</div>';
     status.textContent = 'Resolving…';
+    const cacheKey = vlCacheKey(variant.url, prop.name);
     try {
       const resolved = await timedInvoke('resolve_value_list_reference', {
         profileName: state.currentProfile,
@@ -162,9 +175,11 @@ export async function selectVariant(index) {
         referenceUrl: variant.url,
         localProperty: prop.name,
       });
-      _vlResolveCache.set(variant.url, resolved);
+      _vlResolveCache.set(cacheKey, resolved);
       variant.resolved = resolved;
+      if (seq !== _vlSeq) return;
     } catch (e) {
+      if (seq !== _vlSeq) return;
       status.textContent = 'Resolve error';
       results.innerHTML = safeHtml`<div class="p-4 text-ox-red text-[11px]">Could not resolve reference.\n${String(e)}</div>`;
       return;
@@ -243,6 +258,8 @@ function updateVlFilterPlaceholder() {
 }
 
 export function closeValueListPicker() {
+  _vlSeq++;
+  _vlRows = null;
   document.getElementById('valueListModal').classList.add('hidden');
   _vlActiveProperty = null;
   _vlActiveValueList = null;
@@ -308,6 +325,8 @@ export async function fetchValueListRows() {
   const top = parseInt(document.getElementById('vlTop').value, 10) || 100;
   const status = document.getElementById('vlStatus');
   const results = document.getElementById('vlResults');
+  const seq = ++_vlSeq;
+  _vlRows = null;
   status.textContent = 'Fetching…';
   results.innerHTML = '<div class="p-4 text-ox-dim text-[11px]">Loading…</div>';
   try {
@@ -324,8 +343,10 @@ export async function fetchValueListRows() {
       params,
       runAs: currentRunAs(),
     });
+    if (seq !== _vlSeq) return;
     renderValueListRows(data, prop, vl);
   } catch (e) {
+    if (seq !== _vlSeq) return;
     status.textContent = 'Fetch error';
     results.innerHTML = safeHtml`<div class="p-4 text-ox-red text-[11px] whitespace-pre-wrap">${runAsErrorText(e)}</div>`;
   }
@@ -374,17 +395,14 @@ function renderValueListRows(data, prop, vl) {
       <tbody>${raw(bodyRows)}</tbody>
     </table>`;
   results.innerHTML = html;
-  // Stash rows on the container so the pick handler can read without
-  // re-fetching. Use a private key to avoid clashing with user data.
-  results._vlRows = rows;
+  _vlRows = rows;
 }
 
 export function pickValueListRow(rowIndex) {
   const prop = _vlActiveProperty;
   const vl = _vlActiveValueList;
-  const results = document.getElementById('vlResults');
-  if (!prop || !vl || !results._vlRows) return;
-  const row = results._vlRows[rowIndex];
+  if (!prop || !vl || !_vlRows) return;
+  const row = _vlRows[rowIndex];
   if (!row) return;
   const tab = getActiveTab();
   const info = currentDescribeInfo(tab);

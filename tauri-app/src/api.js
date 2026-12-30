@@ -10,16 +10,15 @@
 //      resumes. `tabScope()` snapshots the origin tab id so callers can
 //      bail out via `if (!scope.active()) return;` and re-trigger the
 //      action (via the tab's cached state) when the user comes back.
-//      `timedInvoke()` correlates the trace by the same originTabId so
-//      the trace inspector renders on the *originating* tab even after
-//      the user has moved on.
+//      `timedInvoke()` hands the trace to the *originating* tab, so its
+//      trace inspector is right even after the user has moved on.
 //
 // All imports flow downward — no circular back to app.js.
 
 import { invoke } from './vendor/tauri-core.js';
 import { state } from './state.js';
 import { setTime, showSpinner, hideSpinner } from './status.js';
-import { getTab } from './tabs.js';
+import { getActiveTab, getTab } from './tabs.js';
 import { updateFavPathStar } from './favorites.js';
 import {
   ensureTraceSelection,
@@ -37,7 +36,8 @@ import {
 //   service — catalog search and service load (they replace each other)
 //   entity  — describe
 //   query   — run_query
-const REQUEST_LEVELS = ['service', 'entity', 'query'];
+//   nav     — related rows of one result row
+const REQUEST_LEVELS = ['service', 'entity', 'query', 'nav'];
 
 function bumpGenerations(tab, level) {
   if (!tab._requestGen) tab._requestGen = {};
@@ -60,22 +60,39 @@ export function tabScope(level) {
   };
 }
 
-// Make every in-flight request of this tab stale (profile switch).
-export function invalidateTabRequests(tab) {
-  if (tab) bumpGenerations(tab, REQUEST_LEVELS[0]);
+// Make the tab's in-flight requests stale, from `level` inwards: all of
+// them on a profile switch, describe and inner on a service switch.
+export function invalidateTabRequests(tab, level = REQUEST_LEVELS[0]) {
+  if (tab) bumpGenerations(tab, level);
+}
+
+let traceSeq = 0;
+
+// Applies a command's HTTP trace to the tab that sent it. The trace is
+// dropped when the tab has moved to another profile meanwhile, or when a
+// command sent later has already delivered its own.
+function traceReceiver() {
+  const tab = getActiveTab();
+  const profile = tab?.profile;
+  const seq = ++traceSeq;
+  return trace => {
+    if (!tab || tab.profile !== profile || seq < (tab._traceSeq || 0)) return;
+    tab._traceSeq = seq;
+    applyTraceToTab(tab.id, trace);
+  };
 }
 
 export async function timedInvoke(cmd, args) {
   showSpinner();
   const start = performance.now();
-  const originTabId = state.activeTabId;
+  const receiveTrace = traceReceiver();
   try {
     const result = await invoke(cmd, args);
     setTime(Math.round(performance.now() - start));
     // Commands that touch the network return { data, trace }. Legacy commands
     // still return their value directly.
     if (result && typeof result === 'object' && 'data' in result && Array.isArray(result.trace)) {
-      applyTraceToTab(originTabId, result.trace);
+      receiveTrace(result.trace);
       return result.data;
     }
     return result;
@@ -83,7 +100,7 @@ export async function timedInvoke(cmd, args) {
     // Network commands serialize errors as { message, trace } — apply the trace
     // and re-throw the plain message so callers keep the string-based API.
     if (err && typeof err === 'object' && 'message' in err && Array.isArray(err.trace)) {
-      applyTraceToTab(originTabId, err.trace);
+      receiveTrace(err.trace);
       throw err.message;
     }
     throw err;
@@ -92,7 +109,7 @@ export async function timedInvoke(cmd, args) {
   }
 }
 
-export function applyTraceToTab(tabId, trace) {
+function applyTraceToTab(tabId, trace) {
   const tab = getTab(tabId);
   if (!tab) return;
   tab.httpTraceEntries = Array.isArray(trace) ? trace : [];
