@@ -150,6 +150,8 @@ jobs:
         run: node scripts/test-odata-literals.mjs
       - name: Query-bar autocomplete token logic
         run: node scripts/test-query-suggest.mjs
+      - name: Comparing two users (row matching, what may be claimed)
+        run: node scripts/test-compare.mjs
       - name: Frontend behaviour (tabs, late answers, paging, query bar)
         # Runs the real app.js under Node with a stand-in page and backend.
         run: node scripts/test-app-state.mjs

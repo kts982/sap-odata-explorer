@@ -27,6 +27,7 @@ node scripts/lint-innerhtml.mjs
 node scripts/test-safe-html.mjs
 node scripts/test-odata-literals.mjs
 node scripts/test-query-suggest.mjs
+node scripts/test-compare.mjs
 node scripts/test-app-state.mjs
 ```
 
