@@ -2,6 +2,36 @@
 
 All notable changes to this project are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Changed
+
+- **A query no longer reads `$metadata` first.** Every Run in the desktop app and every `sap-odata run` fetched the whole document only to learn the OData version, which matters for the count and the free-text search alone. The service path tells it (`/sap/opu/odata4/…` is V4, `/sap/opu/odata/…` is V2); `$metadata` is read only for a count or search on any other path. A wrong service path is now reported as a failed query, not as a failed metadata read.
+- **`verify --quick` reports sets as `not_probed`** (`NOT PROBED` in the table), not as `ok`. It sends no request to them, so it cannot say that they work. Scripts that read `status` from `verify --quick --json` have to expect the new value.
+
+### Fixes
+
+- **`verify` stops at the first refused logon.** When SAP answered 401 in the middle of a run, every remaining entity set sent the same credentials again, and a few refused logons lock a user (`login/fails_to_user_lock`). The remaining sets are now listed as `not_probed`; the exit code is still 1.
+- **Desktop: paging no longer skips rows.** When the server returned fewer rows than `$top` without a next link, "next" went on after `$top` rows and left out the ones in between. It now continues after the last row received. "prev" goes back to the page before, also with next links whose token is not a row number, where the range was wrong and "prev" was disabled. An empty page past the end keeps the way back.
+- **Desktop: what is on screen belongs to the tab, service and entity set it is shown under.**
+  - Related rows (row navigation) that arrived after a tab switch opened in the other tab, titled with that tab's entity set.
+  - After loading another service, the previous entity set stayed selected: Run sent its name and filter to the new service. A service that fails to load now leaves the tab on the one it had.
+  - Results of a query still running appeared over the service list after "back to services".
+  - The HTTP trace of a slow request replaced a newer one, or appeared after a switch to another profile.
+  - Value-help mappings were remembered by their relative URL alone, so a mapping resolved on one system was used on another. Rows of a picker that was closed meanwhile could show up, and be picked, in the next one.
+  - The annotation inspector could list the annotations of the service opened before.
+  - "Loading…" stayed in the status bar after a switch to another tab.
+  - The row panel, the SAP View warnings and the Fiori readiness badge stayed visible after a tab switch. Removing a profile left its service and query in the tab.
+- **Desktop: a navigation without a target entity shows `0 row(s)`.** SAP answers 204 for it, which was reported as "invalid JSON response". The CLI prints `null` for such an answer.
+- **Desktop: `$top=0` is sent.** It was dropped, so a query meant to return no rows read the whole entity set. With **count** it is now the quick way to the total, which is shown although there are no rows. A `$top` or `$skip` that is no whole number stops the query with a message.
+- **Desktop: the count box is part of the query everywhere.** **URL** and **CLI** left it out, and one box served all tabs. Each tab now keeps its own.
+- **Desktop: replaying a query that ran without `$top` no longer adds `$top=20`.**
+- **Desktop: SAP View warnings ignore text values.** `Name eq 'Plant'` counted as a filter on the property `Plant`.
+
+### Development
+
+- `scripts/test-app-state.mjs` runs the real frontend modules in Node, without a browser or npm packages, against a stand-in for the page and the backend. It covers the cases above and runs in CI.
+
 ## [0.3.0] — 2026-12-08
 
 The desktop app can run a tab's data requests as another user. The CLI stops at the first refused logon and takes a given password for a profile without a saved one, and the agent skill was rewritten against the CLI. `connections.toml` gains one optional key, `run_as_users`: 0.2.2 and older read such a file, but drop the key when they save it, so the remembered "Run as" users have to be entered again. The offline library and existing keyring entries are unchanged. Binaries remain unsigned.
