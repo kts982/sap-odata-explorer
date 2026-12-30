@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+
+- **Desktop: the same query with two users, side by side.** **compare** next to a user in the `as` menu makes Run send the query once as the tab's user and once as that user. One grid holds the rows of both, matched by key:
+  - Filters show the rows that are the same, that differ, or that only one user gets. Differing cells hold both values; "Different" narrows the columns to the key and what differs. Copy TSV / CSV takes the rows shown.
+  - What a RAP service allows per row (`__EntityControl`, `__OperationControl`, actions) appears where it differs between the two.
+  - Two pages with the same `$top` do not hold the same rows. A row on one page only is called just that, unless the other answer was complete. **Check by key** asks both users for exactly these rows and settles it. **count** is ticked for a comparison, because the total tells whether an answer is complete.
+  - When SAP refuses one user, its message stands next to the rows of the other. A refused logon is sent once; after a new password only that user is asked again.
+  - The HTTP inspector lists the requests of both, each with its user.
+  - A comparison shows one page. For more rows, raise `$top`.
+
+### Development
+
+- `scripts/test-compare.mjs` covers the row matching and what may be said about a row that only one user got. It runs in CI.
+
 ## [0.3.1] — 2026-12-30
 
 Fixes, no new features. In the desktop app, paging no longer skips rows, and results, traces and value help stay with the tab and service they belong to. `verify` stops at the first refused logon, and a query no longer reads `$metadata` first. One change for scripts: `verify --quick --json` reports `not_probed` where it reported `ok`. `connections.toml`, the offline library and keyring entries are unchanged. Binaries remain unsigned.

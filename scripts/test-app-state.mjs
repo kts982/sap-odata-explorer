@@ -562,6 +562,279 @@ test('annotation inspector: a slow answer does not replace the current service',
   await click('btnAiClose');
 });
 
+// ── Comparing two users ──
+
+const NEEDED = 'RUN_AS_PASSWORD_NEEDED: ';
+const REFUSED = 'RUN_AS_LOGON_REFUSED: ';
+const fail = message => Promise.reject({ message, trace: trace('https://dev.example/orders') });
+
+// A tab on Orders that compares the profile's user with BIZ_USER.
+// `answers` = what each of the two gets: rows, a response or a function.
+async function openComparison(answers = {}) {
+  const passwords = new Set(['BIZ_USER', 'BIZ_TWO']);
+  backend.on.list_run_as_users = () => [...passwords].map(username => ({ username, remembered: true }));
+  backend.on.set_run_as_user = ({ username }) => {
+    passwords.add(username.toUpperCase());
+    return { username: username.toUpperCase(), remembered: false, warning: null };
+  };
+  backend.on.forget_run_as_user = ({ username }) => { passwords.delete(username); return 'forgotten'; };
+  const byUser = { DEVELOPER: orders(3), BIZ_USER: orders(2), ...answers };
+  backend.on.run_query = args => {
+    const a = byUser[args.runAs || 'DEVELOPER'];
+    const data = typeof a === 'function' ? a(args) : a;
+    if (data instanceof Promise) return data;
+    return answer(Array.isArray(data) ? v4Rows(data, { '@odata.count': data.length }) : data, 'https://dev.example/orders');
+  };
+  const tab = await open();
+  await click('btnRunAs');
+  await clickAction('run-as-compare', { user: 'BIZ_USER' }, 'runAsUserList');
+  return tab;
+}
+const sentAs = () => backend.argsOf('run_query').map(c => c.runAs || 'DEVELOPER');
+const page = (rows, total) => v4Rows(rows, { '@odata.count': total });
+
+test('compare: Run sends the same query once per user', async () => {
+  const tab = await openComparison();
+  assert.match(el('runAsBand').textContent, /Comparing DEVELOPER ⇄ BIZ_USER/);
+  assert.equal(el('runAsLabel').textContent, 'DEVELOPER ⇄ BIZ_USER');
+  assert.equal(tab.runAs, null, "the tab's own user stays");
+  el('qFilter').value = "Name ne 'x'";
+  await click('btnRun');
+  const [a, b] = backend.argsOf('run_query');
+  assert.deepEqual([a.runAs, b.runAs], [null, 'BIZ_USER']);
+  assert.deepEqual(a.params, b.params);
+  assert.equal(a.params.filter, "Name ne 'x'");
+  assert.equal(a.params.count, true, 'the count box is ticked for a comparison');
+  assert.match(results(), /DEVELOPER 3 of 3 rows/);
+  assert.match(results(), /BIZ_USER 2 of 2 rows/);
+  assert.match(results(), /not returned to BIZ_USER O3/);
+  assert.equal(status(), '2 same, 0 different, 1 only DEVELOPER, 0 only BIZ_USER');
+  assert.ok(isHidden('statPager'), 'no paging inside a comparison');
+});
+
+test('compare: a differing value shows both, and the filter narrows the columns', async () => {
+  await openComparison({ BIZ_USER: [orders(1)[0], { ID: 'O2', Name: 'masked' }, orders(3)[2]] });
+  await click('btnRun');
+  assert.match(results(), /different O2 Order O2 masked/);
+  await clickAction('compare-show', { show: 'different' });
+  assert.doesNotMatch(results(), /O1/);
+  assert.match(results(), /masked/);
+  await click('btnCopyTsv');
+  assert.equal(clipboard.text, [
+    'Compared\tRead as\tID\tName',
+    'different\tDEVELOPER\tO2\tOrder O2',
+    'different\tBIZ_USER\tO2\tmasked',
+  ].join('\r\n'));
+});
+
+test('compare: what a user may do with a row shows only where it differs', async () => {
+  const row = edit => [{ ID: 'O1', __OperationControl: { Edit: edit, Copy: true }, __EntityControl: { Deletable: true } }];
+  await openComparison({ DEVELOPER: row(true), BIZ_USER: row(false) });
+  await click('btnRun');
+  assert.match(results(), /__OperationControl/);
+  assert.match(results(), /Edit true false/);
+  assert.doesNotMatch(results(), /Copy|__EntityControl/);
+});
+
+test('compare: rows of one page only are not called missing, until checked', async () => {
+  await openComparison({
+    DEVELOPER: ({ params }) => (params.count ? page(orders(2), 40) : v4Rows([...orders(2), { ID: 'O9', Name: 'Order O9' }])),
+    BIZ_USER: ({ params }) => (params.count ? page([{ ID: 'O9', Name: 'Order O9' }], 9) : v4Rows([orders(2)[1], { ID: 'O9', Name: 'Order O9' }])),
+  });
+  await click('btnRun');
+  assert.doesNotMatch(results(), /not returned/);
+  assert.match(results(), /only on the page of DEVELOPER O1/);
+  assert.match(results(), /3 row\(s\) are on the page of one user only/);
+  await clickAction('compare-check');
+  const checks = backend.argsOf('run_query').slice(2);
+  assert.deepEqual(checks.map(c => c.runAs), [null, 'BIZ_USER'], 'both users are asked');
+  assert.equal(checks[1].params.filter, "ID eq 'O1' or ID eq 'O2' or ID eq 'O9'");
+  assert.match(results(), /not returned to BIZ_USER O1/);
+  assert.match(results(), /same \* O2/);
+  assert.match(results(), /same \* O9/);
+  assert.doesNotMatch(results(), /page of one user only/);
+});
+
+test('compare: a service that does not answer the key filter gives no verdict', async () => {
+  await openComparison({
+    DEVELOPER: ({ params }) => (params.count ? page(orders(1), 40) : v4Rows([])),
+    BIZ_USER: ({ params }) => (params.count ? page(orders(1, 'X'), 40) : v4Rows([])),
+  });
+  await click('btnRun');
+  await clickAction('compare-check');
+  assert.doesNotMatch(results(), /not returned/);
+  assert.match(results(), /2 row\(s\) stay unknown/);
+});
+
+test('compare: a check that ends after the next Run changes nothing', async () => {
+  const slow = deferred();
+  await openComparison({
+    DEVELOPER: ({ params }) => (params.count ? page(orders(1), 40) : slow.promise),
+    BIZ_USER: ({ params }) => (params.count ? page(orders(1, 'X'), 40) : slow.promise),
+  });
+  await click('btnRun');
+  await clickAction('compare-check');
+  await click('btnRun');
+  slow.resolve(answer(v4Rows(orders(1))));
+  await settle();
+  assert.doesNotMatch(results(), /not returned|checking/);
+  assert.match(results(), /page of one user only/);
+});
+
+test("compare: SAP's refusal of one user leaves the rows of the other, without a claim", async () => {
+  const text = 'Query error: server returned 403 Forbidden for x: No authorization for object X [ZX/001]';
+  await openComparison({ BIZ_USER: () => fail(text) });
+  await click('btnRun');
+  assert.ok(results().includes(text), "SAP's message as it came");
+  assert.match(results(), /these are the rows of DEVELOPER/);
+  assert.match(results(), /O3/);
+  assert.doesNotMatch(results(), /not returned|only on the page|SU53|role/);
+  assert.equal(status(), `BIZ_USER: ${text}`);
+});
+
+test('compare: the same error of both users shows once', async () => {
+  const both = () => fail("Query error: Property 'Nope' not found");
+  await openComparison({ DEVELOPER: both, BIZ_USER: both });
+  await click('btnRun');
+  assert.equal(results().split('Nope').length - 1, 1);
+  assert.match(results(), /DEVELOPER and BIZ_USER/);
+});
+
+test('compare: a refused logon is sent once, and only that user is asked again', async () => {
+  let refused = true;
+  const tab = await openComparison({
+    BIZ_USER: () => (refused ? fail(`${REFUSED}SAP refused the logon as BIZ_USER.\n401`) : answerRows(orders(2))),
+  });
+  await click('btnRun');
+  assert.deepEqual(sentAs(), ['DEVELOPER', 'BIZ_USER']);
+  assert.match(results(), /O3/, 'the rows of the other user stay');
+  assert.equal(isHidden('runAsPopover'), false);
+  assert.equal(el('runAsUser').value, 'BIZ_USER');
+  assert.match(el('runAsNote').textContent, /discarded/);
+  assert.ok(isHidden('btnRunAsApply'), 'only Compare: the password belongs to the second user');
+  refused = false;
+  el('runAsPassword').value = 'new';
+  await click('btnRunAsCompare');
+  assert.deepEqual(sentAs(), ['DEVELOPER', 'BIZ_USER', 'BIZ_USER']);
+  assert.equal(tab.runAs, null, "the second user did not become the tab's own");
+  assert.match(results(), /BIZ_USER 2 of 2 rows/);
+  assert.match(results(), /not returned to BIZ_USER O3/);
+});
+const answerRows = rows => v4Rows(rows, { '@odata.count': rows.length });
+
+test('compare: two missing passwords are asked for one after the other', async () => {
+  const have = new Set();
+  const needs = user => () => (have.has(user) ? answerRows(orders(1)) : fail(`${NEEDED}Enter the password for ${user}.`));
+  const tab = await openComparison({ BIZ_USER: needs('BIZ_USER'), BIZ_TWO: needs('BIZ_TWO') });
+  await click('btnRunAs');
+  await clickAction('run-as-pick', { user: 'BIZ_TWO' }, 'runAsUserList');
+  await click('btnRun');
+  for (const [user, button] of [['BIZ_TWO', 'btnRunAsApply'], ['BIZ_USER', 'btnRunAsCompare']]) {
+    assert.equal(el('runAsUser').value, user);
+    have.add(user);
+    el('runAsPassword').value = 'x';
+    await click(button);
+  }
+  assert.deepEqual(sentAs(), ['BIZ_TWO', 'BIZ_USER', 'BIZ_TWO', 'BIZ_USER']);
+  assert.deepEqual([tab.runAs, tab.compare.user], ['BIZ_TWO', 'BIZ_USER']);
+  assert.match(status(), /1 same/);
+});
+
+test('compare: another user chosen in the password dialog runs the whole query', async () => {
+  await openComparison({ BIZ_USER: () => fail(`${NEEDED}Enter the password.`), BIZ_TWO: orders(1) });
+  await click('btnRun');
+  await clickAction('run-as-pick', { user: 'BIZ_TWO' }, 'runAsUserList');
+  assert.deepEqual(sentAs(), ['DEVELOPER', 'BIZ_USER', 'DEVELOPER', 'BIZ_TWO']);
+  assert.match(results(), /BIZ_TWO 1 of 1 row/);
+});
+
+test('compare: late answers stay out of another tab, and a comparison survives the switch', async () => {
+  const slow = deferred();
+  const tab = await openComparison({ BIZ_USER: () => slow.promise });
+  await click('btnRun');
+  await open({ service: V4_OTHER, entity: 'Plants' });
+  slow.resolve(answer(answerRows(orders(1))));
+  await settle();
+  assert.doesNotMatch(results(), /BIZ_USER/);
+  assert.ok(isHidden('runAsBand'));
+  await switchTo(tab);
+  assert.match(el('runAsBand').textContent, /Comparing/);
+  await click('btnRun');
+  const other = await open({ service: V4_OTHER, entity: 'Plants' });
+  await switchTo(tab);
+  assert.match(results(), /not returned to BIZ_USER O3/);
+  await switchTo(other);
+  assert.equal(el('qCount').checked, false, 'the other tab does not count');
+});
+
+test('compare: the trace holds the requests of both, each with its user', async () => {
+  const tab = await openComparison();
+  await click('btnRun');
+  assert.deepEqual(tab.httpTraceEntries.map(e => [e.id, e.user]), [[1, 'DEVELOPER'], [2, 'BIZ_USER']]);
+  await click('btnTraceToggle');
+  assert.match(el('traceList').textContent, /as BIZ_USER/);
+  assert.match(el('traceDetail').textContent, /as BIZ_USER/);
+  await click('btnTraceToggle');
+});
+
+test('compare: JSON shows the answer of the tab\'s own user and says so', async () => {
+  await openComparison();
+  await click('btnJson');
+  assert.deepEqual(sentAs(), ['DEVELOPER']);
+  assert.match(status(), /as DEVELOPER gets it/);
+});
+
+test('compare: ending it gives Run and the count box back', async () => {
+  await openComparison();
+  await clickAction('compare-stop');
+  assert.ok(isHidden('runAsBand'));
+  assert.equal(el('qCount').checked, false);
+  await click('btnRun');
+  assert.deepEqual(sentAs(), ['DEVELOPER']);
+  assert.match(results(), /O3/);
+});
+
+test('compare: it ends with its second user', async () => {
+  const tab = await openComparison();
+  await click('btnRunAs');
+  await clickAction('run-as-pick', { user: 'BIZ_USER' }, 'runAsUserList');
+  assert.deepEqual([tab.runAs, tab.compare], ['BIZ_USER', null], 'nobody is compared with himself');
+  await click('btnRunAs');
+  await clickAction('run-as-compare', { user: '' }, 'runAsUserList');
+  assert.deepEqual([tab.runAs, tab.compare.user], ['BIZ_USER', null], "with the profile's own user");
+  await clickAction('run-as-forget', { user: 'BIZ_USER' }, 'runAsUserList');
+  assert.deepEqual([tab.runAs, tab.compare], [null, null]);
+  await click('btnRunAs');
+  await clickAction('run-as-compare', { user: 'BIZ_TWO' }, 'runAsUserList');
+  await clickAction('run-as-forget', { user: 'BIZ_TWO' }, 'runAsUserList');
+  assert.equal(tab.compare, null);
+  await clickAction('run-as-compare', { user: 'BIZ_USER' }, 'runAsUserList');
+  await selectProfile('QAS');
+  assert.equal(tab.compare, null, 'the users belong to the system the tab was on');
+  assert.equal(el('qCount').checked, false);
+});
+
+test('compare: the profile user cannot be compared with himself', async () => {
+  const tab = await openComparison();
+  await clickAction('compare-stop');
+  await click('btnRunAs');
+  el('runAsUser').value = 'developer';
+  await click('btnRunAsCompare');
+  assert.equal(tab.compare, null);
+  assert.match(el('runAsNote').textContent, /already/);
+});
+
+test('compare: a read by key', async () => {
+  await openComparison({
+    DEVELOPER: () => ({ '@odata.context': 'x', ID: 'O1', Name: 'a' }),
+    BIZ_USER: () => ({ '@odata.context': 'x', ID: 'O1', Name: 'b' }),
+  });
+  el('qKey').value = 'O1';
+  await click('btnRun');
+  assert.equal(lastQuery().params.key, "'O1'");
+  assert.match(status(), /1 different/);
+});
+
 // ── Run ──
 
 let failures = 0;
@@ -571,8 +844,10 @@ process.on('unhandledRejection', e => {
 });
 defaultBackend();
 await startApp();
+const { loadProfiles } = await import(srcUrl('services.js'));
 for (const { name, fn } of tests) {
   defaultBackend();
+  await loadProfiles(); // a test may have removed one
   localStorage.clear();
   closeNested();
   try {

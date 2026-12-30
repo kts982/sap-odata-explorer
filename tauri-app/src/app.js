@@ -118,7 +118,12 @@ import {
   pickRunAsUser,
   forgetRunAsUser,
   syncRememberToUser,
+  compareWithUser,
+  stopComparison,
+  endComparison,
 } from './runAs.js';
+import { checkByKey } from './compareRun.js';
+import { showComparedRows } from './compareView.js';
 
 
 document.getElementById('profileSelect').addEventListener('change', (e) => {
@@ -133,6 +138,7 @@ document.getElementById('profileSelect').addEventListener('change', (e) => {
   tab.profile = profile;
   // A "Run as" user belongs to the system the tab was on.
   tab.runAs = null;
+  if (tab.compare) endComparison(tab);
   tab.servicePath = null;
   tab.serviceVersion = null;
   tab.entitySets = [];
@@ -310,7 +316,8 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btnCopyCli').addEventListener('click', copyCliCommand);
   document.getElementById('btnRunAs').addEventListener('click', toggleRunAsPopover);
   document.getElementById('btnRunAsClose').addEventListener('click', closeRunAsPopover);
-  document.getElementById('btnRunAsApply').addEventListener('click', applyRunAsForm);
+  document.getElementById('btnRunAsApply').addEventListener('click', () => applyRunAsForm('main'));
+  document.getElementById('btnRunAsCompare').addEventListener('click', () => applyRunAsForm('compare'));
   document.getElementById('runAsUser').addEventListener('input', syncRememberToUser);
   // A click anywhere else closes the popover (its own rows re-render, so
   // test the click's path, not where the target sits afterwards).
@@ -449,6 +456,15 @@ document.addEventListener('DOMContentLoaded', () => {
       forgetRunAsUser(el.dataset.user);
     } else if (action === 'run-as-pick') {
       pickRunAsUser(el.dataset.user);
+    } else if (action === 'run-as-compare') {
+      compareWithUser(el.dataset.user);
+    } else if (action === 'compare-stop') {
+      closeRunAsPopover();
+      stopComparison();
+    } else if (action === 'compare-show') {
+      showComparedRows(el.dataset.show);
+    } else if (action === 'compare-check') {
+      checkByKey();
     } else if (action === 'replay-history') {
       replayHistory(parseInt(el.dataset.idx));
     } else if (action === 'clear-history') {

@@ -31,10 +31,37 @@ import { parseRunAsError, sameSapUser } from './format.js';
 let _listedUsers = [];
 // Re-runs the request that asked for a password, once it is given.
 let _afterApply = null;
+// Who the form is for: the tab's user ('main') or the one to compare it
+// with ('compare'). 'compare' only while a comparison asks for a password;
+// otherwise the form offers both buttons.
+let _formTarget = 'main';
 
 // The tab's "Run as" user, or null for the profile's own logon.
 export function currentRunAs(tab = getActiveTab()) {
   return (tab && tab.runAs) || null;
+}
+
+// The tab's comparison, { user } with the user to compare the tab's own
+// with (null = the profile's), or null when it compares nothing.
+export function currentCompare(tab = getActiveTab()) {
+  return (tab && tab.compare) || null;
+}
+
+// The name to show for a user of the tab's profile, null = its own user.
+export function userLabel(user, profileName = state.currentProfile) {
+  return user || ownUserLabel(profileName);
+}
+
+// Both users of the tab's comparison, the tab's own first:
+// [{ user, label }, { user, label }].
+export function comparedUsers(tab = getActiveTab()) {
+  return [currentRunAs(tab), currentCompare(tab)?.user ?? null]
+    .map(user => ({ user, label: userLabel(user, tab.profile) }));
+}
+
+// Two `runAs` values that log on as the same user; null is the profile's.
+export function sameLogon(a, b) {
+  return a === b || sameSapUser(a, b);
 }
 
 // An error's text for display: a "Run as" error loses its marker.
@@ -63,13 +90,20 @@ export function updateRunAsUi() {
   const profile = state.currentProfile;
   const available = runAsAvailable(profile);
   const runAs = available ? currentRunAs() : null;
+  const compared = available && currentCompare() ? comparedUsers() : null;
 
   wrap.classList.toggle('hidden', !available);
   if (!available) closeRunAsPopover();
-  document.getElementById('runAsLabel').textContent = runAs || ownUserLabel(profile);
-  document.getElementById('btnRunAs').classList.toggle('run-as-active', !!runAs);
+  document.getElementById('runAsLabel').textContent = compared
+    ? `${compared[0].label} ⇄ ${compared[1].label}`
+    : runAs || ownUserLabel(profile);
+  document.getElementById('btnRunAs').classList.toggle('run-as-active', !!runAs || !!compared);
 
-  if (runAs) {
+  if (compared) {
+    band.innerHTML = safeHtml`Comparing ${compared[0].label} ⇄ ${compared[1].label} · Run sends the query once per user — value help reads as ${compared[0].label}
+      <button type="button" class="ml-2 underline hover:text-ox-text" data-action="compare-stop">end comparison</button>`;
+    band.classList.remove('hidden');
+  } else if (runAs) {
     band.textContent = `Run as ${runAs} · this tab's data requests — service search and entity details stay with the profile's logon`;
     band.classList.remove('hidden');
   } else {
@@ -81,8 +115,60 @@ function setTabRunAs(username) {
   const tab = getActiveTab();
   if (!tab) return;
   tab.runAs = username || null;
+  endPointlessComparison(tab);
   updateRunAsUi();
   renderTabBar();
+}
+
+// A comparison needs two users. It ends when the tab's own user becomes
+// the one it was compared with.
+function endPointlessComparison(tab) {
+  if (tab.compare && sameLogon(tab.compare.user, tab.runAs)) endComparison(tab);
+}
+
+// The count box goes back to what it was before the comparison ticked it.
+export function endComparison(tab) {
+  const { countWas } = tab.compare;
+  tab.compare = null;
+  if (tab === getActiveTab()) {
+    if (!countWas) document.getElementById('qCount').checked = false;
+  } else if (!countWas) {
+    tab._qCount = false;
+  }
+}
+
+// The band's "end comparison". The compared rows stay until the next Run.
+export function stopComparison() {
+  const tab = getActiveTab();
+  if (!currentCompare(tab)) return;
+  endComparison(tab);
+  updateRunAsUi();
+  renderTabBar();
+  setStatus(`This tab's data requests run as ${userLabel(tab.runAs)} only`);
+}
+
+// Compare the tab's user with `username` ('' = the profile's user). The
+// totals of the two are the first thing to look at, and only the total
+// tells whether a page holds everything a user gets, so the count box is
+// ticked. It can be unticked, for a service that cannot count.
+export function compareWithUser(username) {
+  const tab = getActiveTab();
+  if (!tab) return;
+  const user = username && !sameSapUser(username, getProfileMeta(tab.profile)?.username) ? username : null;
+  if (sameLogon(user, currentRunAs(tab))) {
+    showNote(`${userLabel(user)} is this tab's user already. Pick another one to compare with.`, 'warn');
+    return;
+  }
+  const after = _afterApply;
+  const count = document.getElementById('qCount');
+  tab.compare = { user, countWas: tab.compare ? tab.compare.countWas : count.checked };
+  count.checked = true;
+  updateRunAsUi();
+  renderTabBar();
+  closeRunAsPopover();
+  const [a, b] = comparedUsers(tab);
+  setStatus(`Run now sends the query as ${a.label} and as ${b.label}`);
+  if (after) after();
 }
 
 function showNote(text, tone) {
@@ -124,6 +210,7 @@ export function closeRunAsPopover() {
   // Never leave a typed password sitting in a hidden field.
   document.getElementById('runAsPassword').value = '';
   _afterApply = null;
+  _formTarget = 'main';
 }
 
 async function renderUserList() {
@@ -140,12 +227,21 @@ async function renderUserList() {
   _listedUsers = Array.isArray(users) ? users : [];
 
   const active = currentRunAs();
+  const compare = currentCompare();
+  const compareButton = (username, isActive) => {
+    if (isActive) return '';
+    const isCompared = compare && sameLogon(compare.user, username || null);
+    return isCompared
+      ? '<button type="button" class="btn-ghost run-as-active text-[10px] px-1.5 rounded-sm shrink-0" data-action="compare-stop" title="End the comparison">&#8644; compared</button>'
+      : safeHtml`<button type="button" class="btn-ghost text-[10px] px-1.5 rounded-sm shrink-0" data-action="run-as-compare" data-user="${username}" title="Send every Run as ${userLabel(active)} and as ${userLabel(username)}, and compare the rows">&#8644; compare</button>`;
+  };
   const row = (username, label, tag, isActive, forgettable) => safeHtml`
     <div class="flex items-center gap-2 px-3 py-1 cursor-pointer hover:bg-ox-hover ${isActive ? 'text-ox-amber' : 'text-ox-text'}"
       data-action="run-as-pick" data-user="${username}">
       <span class="w-3 shrink-0 text-center">${isActive ? '●' : ''}</span>
       <span class="font-mono flex-1 truncate">${label}</span>
       <span class="text-[10px] text-ox-dim shrink-0">${tag}</span>
+      ${raw(compareButton(username, isActive))}
       ${raw(forgettable
         ? safeHtml`<button type="button" class="text-ox-dim hover:text-ox-red px-1 shrink-0" data-action="run-as-forget" data-user="${username}" title="Forget ${username} and its password">&#215;</button>`
         : '<span class="px-1 shrink-0 invisible">&#215;</span>')}
@@ -163,8 +259,12 @@ async function renderUserList() {
   // A tab can name a user that is no longer listed (forgotten in another
   // tab, or its refused password was discarded). Show it, so the dot is
   // somewhere and the row can be clicked away.
-  if (active && !_listedUsers.some(u => sameSapUser(u.username, active))) {
+  const isListed = user => _listedUsers.some(u => sameSapUser(u.username, user));
+  if (active && !isListed(active)) {
     rows.push(row(active, active, 'password needed', true, false));
+  }
+  if (compare?.user && !isListed(compare.user)) {
+    rows.push(row(compare.user, compare.user, 'password needed', false, false));
   }
   list.innerHTML = rows.join('');
   placePopover();
@@ -172,7 +272,8 @@ async function renderUserList() {
 
 // Open the popover. `opts.user` prefills the user (the password is then
 // what is missing); `opts.note` says why it opened; `opts.onApplied` runs
-// after a user was set with the Use button.
+// after a user was set; `opts.target` = 'compare' when the user is the one
+// the tab is compared with.
 export async function openRunAsPopover(opts = {}) {
   if (!runAsAvailable()) return;
   const userInput = document.getElementById('runAsUser');
@@ -184,6 +285,9 @@ export async function openRunAsPopover(opts = {}) {
   document.getElementById('runAsPopover').classList.remove('hidden');
   placePopover();
   _afterApply = typeof opts.onApplied === 'function' ? opts.onApplied : null;
+  _formTarget = opts.target || 'main';
+  // The password asked for must not end up making its user the tab's own.
+  document.getElementById('btnRunAsApply').classList.toggle('hidden', _formTarget === 'compare');
   (opts.user ? passwordInput : userInput).focus();
   await renderUserList();
   syncRememberToUser();
@@ -196,8 +300,17 @@ export function toggleRunAsPopover() {
 
 // A data request could not log on as the tab's user: ask for the password
 // and repeat the request when it is given.
-export function askRunAsPassword(user, note, onApplied) {
-  openRunAsPopover({ user, note, onApplied });
+export function askRunAsPassword(user, note, onApplied, target = 'main') {
+  openRunAsPopover({ user, note, onApplied, target });
+}
+
+// The note to ask with, from parseRunAsError. The popover can cover the
+// results area, so it says on its own that a refused password is gone.
+export function refusedPasswordNote(problem) {
+  const firstLine = problem.text.split('\n')[0];
+  return problem.kind === 'refused'
+    ? `${firstLine} The password was discarded so that it is not sent a second time.`
+    : firstLine;
 }
 
 // Typing the name of a remembered user ticks "Remember password": the
@@ -211,12 +324,18 @@ export function syncRememberToUser() {
 
 // A row of the list was clicked: '' is the profile's own user.
 export function pickRunAsUser(username) {
+  if (_formTarget === 'compare') {
+    compareWithUser(username);
+    return;
+  }
   const after = _afterApply;
   setTabRunAs(username || null);
   closeRunAsPopover();
-  setStatus(username
-    ? `This tab's data requests now run as ${username}`
-    : `This tab's data requests run as the profile's user again`);
+  setStatus(currentCompare()
+    ? `Run now sends the query as ${comparedUsers().map(u => u.label).join(' and as ')}`
+    : username
+      ? `This tab's data requests now run as ${username}`
+      : `This tab's data requests run as the profile's user again`);
   // Opened because a request needed a password, and the user chose
   // someone else instead: that request can go now.
   if (after) after();
@@ -229,8 +348,14 @@ export async function forgetRunAsUser(username) {
     const msg = await invoke('forget_run_as_user', { profileName: profile, username });
     // Tabs of this profile that were running as that user fall back to
     // the profile's logon rather than asking for a password nobody wants.
+    // A comparison with that user has nobody left to compare with.
     for (const tab of state.tabs) {
-      if (tab.profile === profile && sameSapUser(tab.runAs, username)) tab.runAs = null;
+      if (tab.profile !== profile) continue;
+      if (tab.compare && sameSapUser(tab.compare.user, username)) endComparison(tab);
+      if (sameSapUser(tab.runAs, username)) {
+        tab.runAs = null;
+        endPointlessComparison(tab);
+      }
     }
     updateRunAsUi();
     renderTabBar();
@@ -242,8 +367,10 @@ export async function forgetRunAsUser(username) {
   if (isPopoverOpen()) await renderUserList();
 }
 
-// The Use button (and Enter in either field).
-export async function applyRunAsForm() {
+// The Use and Compare buttons. Enter in either field is Use, or Compare
+// while a comparison asks for the password of its second user.
+export async function applyRunAsForm(target = _formTarget) {
+  const choose = username => (target === 'compare' ? compareWithUser(username) : pickRunAsUser(username));
   const profile = state.currentProfile;
   if (!runAsAvailable(profile)) return;
   const userInput = document.getElementById('runAsUser');
@@ -259,7 +386,7 @@ export async function applyRunAsForm() {
   }
   // The profile's own user is no override.
   if (sameSapUser(username, getProfileMeta(profile)?.username)) {
-    pickRunAsUser('');
+    choose('');
     return;
   }
   if (!password) {
@@ -271,7 +398,7 @@ export async function applyRunAsForm() {
       return;
     }
     if (remember === listed.remembered) {
-      pickRunAsUser(listed.username);
+      choose(listed.username);
       return;
     }
     // Only "Remember password" changed: the backend saves, or deletes the
@@ -290,6 +417,11 @@ export async function applyRunAsForm() {
   // The tab or its profile changed while the keyring was written.
   if (profile !== state.currentProfile) return;
 
+  if (target === 'compare') {
+    compareWithUser(outcome.username);
+    if (outcome.warning) setStatus(outcome.warning);
+    return;
+  }
   const after = _afterApply;
   setTabRunAs(outcome.username);
   closeRunAsPopover();

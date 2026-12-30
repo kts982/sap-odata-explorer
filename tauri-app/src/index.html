@@ -172,7 +172,10 @@
                   <label class="flex items-center gap-1.5 text-[11px] text-ox-text cursor-pointer" title="Save this user's password in the OS keyring, next to the profile's own, so it is there after a restart. Untick to keep it for this session only.">
                     <input id="runAsRemember" type="checkbox" class="accent-ox-amber" /> Remember password
                   </label>
-                  <button id="btnRunAsApply" type="button" class="btn-primary text-xs px-3 py-1 rounded-sm">Use</button>
+                  <span class="flex items-center gap-1.5 shrink-0">
+                    <button id="btnRunAsCompare" type="button" class="btn-ghost text-xs px-2 py-1 rounded-sm" title="Send every Run as this tab's user and as this one, and compare the rows">&#8644; Compare</button>
+                    <button id="btnRunAsApply" type="button" class="btn-primary text-xs px-3 py-1 rounded-sm">Use</button>
+                  </span>
                 </div>
                 <div id="runAsNote" class="hidden text-[11px] whitespace-pre-wrap"></div>
                 <div class="text-[10px] text-ox-dim leading-snug">Applies to this tab's data requests: Run, paging, row navigation and value help. Service search and the entity details keep the profile's logon.</div>
