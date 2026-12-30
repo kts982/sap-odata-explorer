@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [0.3.1] — 2026-12-30
+
+Fixes, no new features. In the desktop app, paging no longer skips rows, and results, traces and value help stay with the tab and service they belong to. `verify` stops at the first refused logon, and a query no longer reads `$metadata` first. One change for scripts: `verify --quick --json` reports `not_probed` where it reported `ok`. `connections.toml`, the offline library and keyring entries are unchanged. Binaries remain unsigned.
 
 ### Changed
 
