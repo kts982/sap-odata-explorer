@@ -8,10 +8,39 @@
 mod common;
 
 use sap_odata_core::error::ODataError;
+use sap_odata_core::query::ODataQuery;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SERVICE_PATH: &str = "/sap/opu/odata/test";
+
+// ── responses without a body ──────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_navigation_that_leads_nowhere_is_null() {
+    // SAP answers 204 for a to-one navigation without a target entity.
+    // An empty 200 is no OData answer and stays an error.
+    let server = MockServer::start().await;
+    for (segment, status) in [("Orders('1')/Customer", 204), ("Orders('2')/Customer", 200)] {
+        Mock::given(method("GET"))
+            .and(path(format!("{SERVICE_PATH}/{segment}")))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path(SERVICE_PATH))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    let client = common::basic_client(&server);
+    let customer_of = |key: &str| ODataQuery::new("Orders").key(key).navigate("Customer");
+    let none = client.query_json(SERVICE_PATH, &customer_of("'1'")).await;
+    assert_eq!(none.expect("204 is an answer"), serde_json::Value::Null);
+    let blank = client.query_json(SERVICE_PATH, &customer_of("'2'")).await;
+    assert!(blank.is_err(), "got {blank:?}");
+}
 
 // ── SAP error envelopes ───────────────────────────────────────────────────
 

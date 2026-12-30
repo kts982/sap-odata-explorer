@@ -370,7 +370,8 @@ impl SapClient {
         Ok(query.version(version))
     }
 
-    /// Execute an OData query and return the response body as JSON.
+    /// Execute an OData query and return the response body as JSON. A 204
+    /// (a to-one navigation that leads nowhere) is JSON `null`.
     pub async fn query_json(
         &self,
         service_path: &str,
@@ -385,7 +386,11 @@ impl SapClient {
         let req = self.apply_auth(req)?;
 
         let (resp, trace_id) = self.send_with_sso_redirects(req).await?;
+        let no_content = resp.status() == StatusCode::NO_CONTENT;
         let text = self.read_text_response(resp, trace_id).await?;
+        if no_content {
+            return Ok(serde_json::Value::Null);
+        }
         serde_json::from_str(&text)
             .map_err(|e| ODataError::ResponseParse(format!("invalid JSON response: {e}")))
     }
