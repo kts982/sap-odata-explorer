@@ -16,7 +16,7 @@ use crate::diagnostics::{
     request_headers_for_diagnostics, response_headers_for_diagnostics,
 };
 use crate::error::ODataError;
-use crate::metadata::{self, ServiceMetadata};
+use crate::metadata::{self, ODataVersion, ServiceMetadata};
 use crate::query::ODataQuery;
 
 /// Timeout for the connect phase (TCP + TLS handshake to the SAP host).
@@ -350,6 +350,24 @@ impl SapClient {
 
         let (resp, trace_id) = self.send_with_sso_redirects(req).await?;
         self.read_text_response(resp, trace_id).await
+    }
+
+    /// Set the query's OData version if its syntax depends on it: from the
+    /// service path, or from `$metadata` when the path doesn't tell. Every
+    /// other query needs no `$metadata` request.
+    pub async fn with_version(
+        &self,
+        service_path: &str,
+        query: ODataQuery,
+    ) -> Result<ODataQuery, ODataError> {
+        if !query.needs_version() {
+            return Ok(query);
+        }
+        let version = match ODataVersion::from_service_path(service_path) {
+            Some(version) => version,
+            None => self.fetch_metadata(service_path).await?.version,
+        };
+        Ok(query.version(version))
     }
 
     /// Execute an OData query and return the response body as JSON.

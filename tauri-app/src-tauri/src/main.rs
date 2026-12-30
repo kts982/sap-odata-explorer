@@ -1531,14 +1531,7 @@ async fn run_query(
         CommandError::with_client(&client, message)
     };
 
-    let meta = client
-        .fetch_metadata(&service_path)
-        .await
-        .map_err(|e| failed("Metadata error", e))?;
-
-    let mut q = ODataQuery::new(&params.entity_set)
-        .format("json")
-        .version(meta.version);
+    let mut q = ODataQuery::new(&params.entity_set).format("json");
 
     if let Some(ref s) = params.select {
         let fields: Vec<&str> = s.split(',').map(str::trim).collect();
@@ -1584,6 +1577,10 @@ async fn run_query(
         }
     }
 
+    let q = client
+        .with_version(&service_path, q)
+        .await
+        .map_err(|e| failed("Metadata error", e))?;
     match client.query_json(&service_path, &q).await {
         Ok(value) => Ok(CommandOk {
             data: value,

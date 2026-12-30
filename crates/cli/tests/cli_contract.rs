@@ -847,6 +847,37 @@ fn verify_quick_does_not_claim_the_sets_work() {
 
 // ── run ──
 
+#[test]
+fn run_reads_metadata_only_when_the_syntax_depends_on_it() {
+    let sb = Sandbox::new("run_metadata");
+    let requests = |service: &str, extra: &[&str]| {
+        let server = CountingServer::service(false);
+        let mut args = vec!["--json", "run", "First", "--top", "0"];
+        args.extend_from_slice(extra);
+        let out = run_on(&sb, &server, service, &args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        server.requests_below(service)
+    };
+
+    let plain = requests(V4_SERVICE, &[]);
+    assert_eq!(plain.len(), 1, "{plain:?}");
+    assert!(plain[0].contains("top=0"), "{plain:?}");
+
+    // The count is spelled per version, which SAP's service paths tell.
+    let v4 = requests(V4_SERVICE, &["--count"]);
+    assert_eq!(v4.len(), 1, "{v4:?}");
+    assert!(v4[0].contains("count=true"), "{v4:?}");
+    let v2 = requests("/sap/opu/odata/sap/ZSRV", &["--count"]);
+    assert_eq!(v2.len(), 1, "{v2:?}");
+    assert!(v2[0].contains("inlinecount=allpages"), "{v2:?}");
+
+    // Any other path: $metadata decides.
+    let other = requests("/sap/zcustom/service", &["--count"]);
+    assert_eq!(other.len(), 2, "{other:?}");
+    assert!(other[0].starts_with("$metadata"), "{other:?}");
+    assert!(other[1].contains("count=true"), "{other:?}");
+}
+
 // ── a profile without a saved password ──
 //
 // `profile add` without `--password` says "pass --password, or set
