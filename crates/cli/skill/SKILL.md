@@ -97,10 +97,12 @@ sap-odata -p DEV -s <SVC> verify --json                # reads one row from ever
 sap-odata -p DEV -s <SVC> lint --fail-on miss --json   # Fiori-readiness gate
 ```
 
-`verify --json` lists `{set, status, rows, note}`; `status` is `ok`, `fail`
-or `skipped`. A `skipped` set is readable only through navigation and is
-not a failure; the `note` of a `fail` carries SAP's message. Exit 1 if any
-set failed.
+`verify --json` lists `{set, status, rows, note}`; `status` is `ok`, `fail`,
+`skipped` or `not_probed`. A `skipped` set is readable only through
+navigation and is not a failure; the `note` of a `fail` carries SAP's
+message. A `not_probed` set was never read, so nothing is known about it:
+`--quick` was given, or SAP refused the logon at an earlier set. Exit 1 if
+any set failed.
 
 `lint --json` lists `{entity, detected_profile, effective_profile,
 findings}`. A finding has `severity` (`pass` / `warn` / `miss`), a stable

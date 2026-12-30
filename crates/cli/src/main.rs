@@ -274,6 +274,8 @@ enum Commands {
         the metadata marks readable only via navigation / $expand (V2\n\
         sap:addressable=\"false\", V4 ReadRestrictions Readable=false, e.g.\n\
         RAP's I_DraftAdministrativeData) are listed as SKIP, not probed.\n\
+        A refused logon ends the probing, because SAP locks a user after\n\
+        a few: the remaining sets are listed as NOT PROBED.\n\
         \n\
         Flags:\n  \
             --quick                only list entity sets, no per-set GET\n  \
@@ -2488,6 +2490,9 @@ async fn cmd_verify(
     }
 
     let mut results: Vec<VerifyResult> = Vec::with_capacity(sets.len());
+    // SAP locks a user after a few refused logons, so the first one ends
+    // the probing: every further set would send the same credentials.
+    let mut logon_refused = false;
     for es in &sets {
         let set = es.name.as_str();
         // The service declares these readable only via navigation /
@@ -2504,12 +2509,17 @@ async fn cmd_verify(
             });
             continue;
         }
-        if quick {
+        if quick || logon_refused {
+            let reason = if quick {
+                "--quick"
+            } else {
+                "logon refused before"
+            };
             results.push(VerifyResult {
                 set: set.to_string(),
-                status: VerifyStatus::Ok,
+                status: VerifyStatus::NotProbed,
                 rows: None,
-                note: Some("not probed (--quick)".to_string()),
+                note: Some(format!("not probed ({reason})")),
             });
             continue;
         }
@@ -2532,6 +2542,7 @@ async fn cmd_verify(
                 });
             }
             Err(e) => {
+                logon_refused = matches!(e, sap_odata_core::error::ODataError::AuthFailed(_));
                 let note = verify_failure_note(&e.to_string());
                 results.push(VerifyResult {
                     set: set.to_string(),
@@ -2557,6 +2568,7 @@ async fn cmd_verify(
                         VerifyStatus::Ok => "ok",
                         VerifyStatus::Fail => "fail",
                         VerifyStatus::Skipped => "skipped",
+                        VerifyStatus::NotProbed => "not_probed",
                     },
                     "rows": r.rows,
                     "note": r.note,
@@ -2578,6 +2590,7 @@ async fn cmd_verify(
                 VerifyStatus::Ok => Cell::new("OK").fg(Color::Green),
                 VerifyStatus::Fail => Cell::new("FAIL").fg(Color::Red),
                 VerifyStatus::Skipped => Cell::new("SKIP").fg(Color::Yellow),
+                VerifyStatus::NotProbed => Cell::new("NOT PROBED").fg(Color::Yellow),
             };
             let rows_cell = match r.rows {
                 Some(n) => Cell::new(n),
@@ -2593,19 +2606,19 @@ async fn cmd_verify(
         println!("{table}");
 
         let count = |s: VerifyStatus| results.iter().filter(|r| r.status == s).count();
-        let (ok, fail, skipped) = (
-            count(VerifyStatus::Ok),
-            count(VerifyStatus::Fail),
-            count(VerifyStatus::Skipped),
-        );
+        let (ok, fail) = (count(VerifyStatus::Ok), count(VerifyStatus::Fail));
         let probed = ok + fail;
-        let skipped_note = if skipped > 0 {
-            format!(" · {skipped} skipped")
-        } else {
-            String::new()
-        };
+        let mut summary = format!("{ok} OK · {fail} FAIL");
+        for (n, label) in [
+            (count(VerifyStatus::Skipped), "skipped"),
+            (count(VerifyStatus::NotProbed), "not probed"),
+        ] {
+            if n > 0 {
+                summary.push_str(&format!(" · {n} {label}"));
+            }
+        }
         eprintln!(
-            "\n  {ok} OK · {fail} FAIL{skipped_note} ({probed} set{} probed)",
+            "\n  {summary} ({probed} set{} probed)",
             if probed == 1 { "" } else { "s" }
         );
     }
@@ -2620,6 +2633,11 @@ async fn cmd_verify(
             .iter()
             .filter(|r| matches!(r.status, VerifyStatus::Fail))
             .count();
+        if logon_refused {
+            anyhow::bail!(
+                "SAP refused the logon; the remaining entity sets were not probed with it"
+            );
+        }
         anyhow::bail!("{fail} entity set(s) failed verification");
     }
     Ok(())
@@ -2641,6 +2659,9 @@ enum VerifyStatus {
     /// Not probed: the metadata says the set is readable only through
     /// navigation / `$expand`. Not a failure.
     Skipped,
+    /// Nothing was requested, so nothing is known about the set: `--quick`,
+    /// or an earlier probe's logon was refused.
+    NotProbed,
 }
 
 /// One-line note for a failed probe: the error's first line (the HTTP
