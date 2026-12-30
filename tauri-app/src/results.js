@@ -23,6 +23,7 @@ import {
   formatODataLiteral,
   serviceODataVersion,
   buildCliCommand,
+  extractTotalCount,
   pagingInfo,
   toDelimited,
   keyPredicate,
@@ -38,12 +39,13 @@ import {
   readQueryParams,
 } from './executor.js';
 import { copyToClipboard } from './clipboard.js';
-import { timedInvoke } from './api.js';
+import { tabScope, timedInvoke } from './api.js';
 import { currentRunAs, runAsErrorText } from './runAs.js';
 
 const COPY_ICON_HTML = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 
 export function extractRows(data) {
+  if (!data) return null; // no entity at the end of a navigation
   if (data.d) {
     if (data.d.results) return data.d.results;
     return [data.d];
@@ -57,13 +59,20 @@ export function extractRows(data) {
 
 export function renderResults(data, elapsedMs, params) {
   const rows = extractRows(data);
+  const jsonSize = new Blob([JSON.stringify(data)]).size;
+  closeNestedPanel();
   if (!rows || rows.length === 0) {
     state.expandedDataStore = {};
     state.lastResultRows = [];
+    // $top=0 with a count asks for the total alone.
+    const total = extractTotalCount(data);
+    const message = total ? `No rows returned — ${total.toLocaleString()} in total` : 'No results';
     document.getElementById('resultsArea').innerHTML =
-      '<div class="p-4 text-ox-dim text-sm">No results</div>';
-    setStatus('No results');
-    hideStatsBar();
+      safeHtml`<div class="p-4 text-ox-dim text-sm">${message}</div>`;
+    setStatus(message);
+    // "next" went past the last row: keep the bar for the way back.
+    if (renderPager(data, params || {}, 0).prev) showStatsBar(0, jsonSize, elapsedMs || 0);
+    else hideStatsBar();
     return;
   }
 
@@ -132,8 +141,6 @@ export function renderResults(data, elapsedMs, params) {
     && (name.startsWith('SAP__') || name.startsWith('__'));
   const allCols = [...orderedScalars, ...nestedCols].filter(c => !isSystemField(c));
 
-  // Estimate JSON size for stats
-  const jsonSize = new Blob([JSON.stringify(data)]).size;
   showStatsBar(rows.length, jsonSize, elapsedMs || 0);
 
   const headerCells = allCols.map(col => {
@@ -252,38 +259,26 @@ export function renderResults(data, elapsedMs, params) {
 // the buttons know what the next request is.
 function renderPager(data, params, rowCount) {
   const tab = getActiveTab();
+  const info = pagingInfo(data, params, rowCount, tab ? tab._lastQueryPage : null);
   // One entity read by key: nothing to page through.
-  if (params.key) {
-    if (tab) tab._paging = null;
-    document.getElementById('statPager').classList.add('hidden');
-    return;
-  }
-  const info = pagingInfo(data, params, rowCount);
+  if (params.key) info.next = info.prev = null;
   if (tab) tab._paging = info;
-  const from = info.offset + 1;
-  const to = info.offset + rowCount;
   const of = info.total !== null ? ` of ${info.total.toLocaleString()}` : '';
-  document.getElementById('statRange').textContent = `rows ${from}–${to}${of}`;
-  document.getElementById('btnPagePrev').disabled = info.prevSkip === null;
-  document.getElementById('btnPageNext').disabled = !info.hasMore;
-  document.getElementById('statPager').classList.remove('hidden');
+  let range = `rows ${info.offset + 1}–${info.offset + rowCount}${of}`;
+  if (info.offset === null) range = `${rowCount} rows${of}`;
+  else if (rowCount === 0) range = `no rows after ${info.offset}`;
+  document.getElementById('statRange').textContent = range;
+  document.getElementById('btnPagePrev').disabled = !info.prev;
+  document.getElementById('btnPageNext').disabled = !info.next;
+  document.getElementById('statPager').classList.toggle('hidden', !!params.key);
+  return info;
 }
 
 export function goToPage(direction) {
-  const tab = getActiveTab();
-  const p = tab && tab._paging;
-  if (!p) return;
-  const skipInput = document.getElementById('qSkip');
-  if (direction === 'next' && p.nextSkiptoken !== null) {
-    skipInput.value = '';
-    executeQuery(false, { skiptoken: p.nextSkiptoken });
-  } else if (direction === 'next' && p.nextSkip !== null) {
-    skipInput.value = String(p.nextSkip);
-    executeQuery(false);
-  } else if (direction === 'prev' && p.prevSkip !== null) {
-    skipInput.value = p.prevSkip ? String(p.prevSkip) : '';
-    executeQuery(false);
-  }
+  const page = getActiveTab()?._paging?.[direction];
+  if (!page) return;
+  document.getElementById('qSkip').value = page.skip || '';
+  executeQuery(false, { skiptoken: page.skiptoken, page });
 }
 
 export function copyResultsDelimited(delimiter, label) {
@@ -343,6 +338,7 @@ export async function loadRowNavigation(storeKey, navigation) {
   const row = state.expandedDataStore[storeKey];
   const tab = getActiveTab();
   const info = currentDescribeInfo(tab);
+  const entitySet = state.currentEntitySet;
   if (!row || !info) return;
   const typeByName = Object.fromEntries((info.properties || []).map(p => [p.name, p.edm_type]));
   const key = keyPredicate(info.keys, row, typeByName, serviceODataVersion(tab));
@@ -351,12 +347,13 @@ export async function loadRowNavigation(storeKey, navigation) {
     return;
   }
   setStatus(`Loading ${navigation}...`);
+  const scope = tabScope('nav');
   try {
     const data = await timedInvoke('run_query', {
       profileName: state.currentProfile,
       servicePath: state.currentServicePath,
       params: {
-        entity_set: state.currentEntitySet,
+        entity_set: entitySet,
         key,
         navigation,
         select: null,
@@ -370,12 +367,14 @@ export async function loadRowNavigation(storeKey, navigation) {
       },
       runAs: currentRunAs(tab),
     });
+    if (!scope.active()) return;
     const related = extractRows(data) || [];
     const navKey = `${storeKey}__nav_${navigation}`;
     state.expandedDataStore[navKey] = related;
     setStatus(`${navigation}: ${related.length} row(s)`);
-    if (related.length) showNestedData(navKey, `${state.currentEntitySet}(${key})/${navigation}`);
+    if (related.length) showNestedData(navKey, `${entitySet}(${key})/${navigation}`);
   } catch (e) {
+    if (!scope.active()) return;
     setStatus(`${navigation}: ${runAsErrorText(e).split('\n')[0]}`);
   }
 }
@@ -420,9 +419,13 @@ export function showNestedData(storeKey, colName) {
   showNestedPanel(colName, html);
 }
 
+// Closed with the rows it came from: its links address them by position.
+export function closeNestedPanel() {
+  document.getElementById('nestedPanel')?.remove();
+}
+
 function showNestedPanel(title, contentHtml) {
-  const existing = document.getElementById('nestedPanel');
-  if (existing) existing.remove();
+  closeNestedPanel();
 
   const panel = document.createElement('div');
   panel.id = 'nestedPanel';
@@ -447,6 +450,7 @@ export function renderJson(data) {
   state.expandedDataStore = {};
   state.lastResultRows = null;
   hideStatsBar();
+  closeNestedPanel();
   const json = JSON.stringify(data, null, 2);
   document.getElementById('resultsArea').innerHTML =
     safeHtml`<pre class="text-xs font-mono text-ox-text p-4 overflow-auto h-full whitespace-pre leading-relaxed">${json}</pre>`;
@@ -474,7 +478,9 @@ export function copyRowAsJson(storeKey) {
 }
 
 export function copyODataUrl() {
-  const url = buildODataUrl(readQueryParams());
+  const params = readQueryParams();
+  if (!params) return;
+  const url = buildODataUrl(params);
   if (url) copyToClipboard(url, 'OData URL');
   else setStatus('No service/entity selected');
 }
@@ -489,9 +495,11 @@ export function copyCliCommand() {
     setStatus('Offline profiles have no data to query — the CLI can\'t run this either');
     return;
   }
+  const params = readQueryParams();
+  if (!params) return;
   const runAs = currentRunAs();
   copyToClipboard(
-    buildCliCommand(state.currentProfile, state.currentServicePath, readQueryParams(), runAs),
+    buildCliCommand(state.currentProfile, state.currentServicePath, params, runAs),
     runAs ? `CLI command (as ${runAs}; its password goes in SAP_PASSWORD or --password)` : 'CLI command',
   );
 }

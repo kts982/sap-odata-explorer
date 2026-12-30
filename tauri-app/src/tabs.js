@@ -14,6 +14,7 @@
 // resolves the bindings lazily.
 
 import { state } from './state.js';
+import { setStatus } from './status.js';
 import { resetResultsArea } from './services.js';
 import { updateProfileAuthUi } from './auth.js';
 import { updateServicePathBar } from './api.js';
@@ -24,8 +25,10 @@ import {
   updateTraceToggleState,
 } from './trace.js';
 import { renderAnnotationBadge } from './annotations.js';
-import { renderDescribe } from './describe.js';
-import { renderJson, renderResults } from './results.js';
+import { clearDescribe, hideDescribe, renderDescribe } from './describe.js';
+import { closeNestedPanel, renderJson, renderResults } from './results.js';
+import { resetQueryFields } from './executor.js';
+import { showSapViewWarnings } from './query.js';
 import { hasCachedQueryResult } from './resultCache.js';
 
 export function createTab(opts = {}) {
@@ -168,6 +171,7 @@ export function saveCurrentTabState() {
   tab._qOrderby = document.getElementById('qOrderby').value;
   tab._qTop     = document.getElementById('qTop').value;
   tab._qSkip    = document.getElementById('qSkip').value;
+  tab._qCount   = document.getElementById('qCount').checked;
   // Save results HTML and stats
   tab._resultsHtml = document.getElementById('resultsArea').innerHTML;
   tab._statsVisible = !document.getElementById('statsBar').classList.contains('hidden');
@@ -175,8 +179,6 @@ export function saveCurrentTabState() {
   tab._statSize  = document.getElementById('statSize').textContent;
   tab._statTiming = document.getElementById('statTiming').innerHTML;
   tab._describePanelHidden = document.getElementById('describePanel').classList.contains('hidden');
-  tab._describeTitle = document.getElementById('entityTitle').textContent;
-  tab._describeHtml = document.getElementById('describeContent').innerHTML;
   tab._queryBarHidden = document.getElementById('queryBar').classList.contains('hidden');
   tab._queryEntitySet = document.getElementById('queryEntitySet').textContent;
   tab._historyVisible = !document.getElementById('historyPanel').classList.contains('hidden');
@@ -193,6 +195,10 @@ export function saveCurrentTabState() {
 export function restoreTabUI() {
   const tab = getActiveTab();
   if (!tab) return;
+
+  // The message is about the tab just left; a "Loading…" would stay for good,
+  // because an answer to another tab does not touch the status bar.
+  setStatus('Ready');
 
   // Sync active-tab mirrors that other modules read off of state.
   state.currentProfile    = tab.profile;
@@ -230,16 +236,12 @@ export function restoreTabUI() {
   // from cached describe info rather than restoring the cached HTML —
   // that way switching tabs reflects the current state.sapViewEnabled,
   // not the value at the time this tab was last rendered.
-  if (tab._describePanelHidden === false) {
-    document.getElementById('describePanel').classList.remove('hidden');
-    if (currentDescribeInfo(tab)) {
-      renderDescribe(currentDescribeInfo(tab));
-    } else {
-      document.getElementById('entityTitle').textContent = tab._describeTitle || '';
-      document.getElementById('describeContent').innerHTML = tab._describeHtml || '';
-    }
+  const describeInfo = currentDescribeInfo(tab);
+  if (describeInfo) {
+    renderDescribe(describeInfo);
+    if (tab._describePanelHidden) hideDescribe(); // closed by the user
   } else {
-    document.getElementById('describePanel').classList.add('hidden');
+    clearDescribe();
   }
 
   // Query bar
@@ -255,14 +257,9 @@ export function restoreTabUI() {
     document.getElementById('qSkip').value    = tab._qSkip    || '';
   } else {
     document.getElementById('queryBar').classList.add('hidden');
-    document.getElementById('qKey').value     = '';
-    document.getElementById('qSelect').value  = '';
-    document.getElementById('qFilter').value  = '';
-    document.getElementById('qExpand').value  = '';
-    document.getElementById('qOrderby').value = '';
-    document.getElementById('qTop').value     = '20';
-    document.getElementById('qSkip').value    = '';
+    resetQueryFields();
   }
+  document.getElementById('qCount').checked = tab._qCount === true;
 
   // History panel
   if (tab._historyVisible) {
@@ -295,6 +292,10 @@ export function restoreTabUI() {
   } else if (!hasResultCache) {
     document.getElementById('statsBar').classList.add('hidden');
   }
+
+  // The row panel and the pre-flight warnings belong to the tab just left.
+  closeNestedPanel();
+  showSapViewWarnings([]);
 
   // Results. Prefer raw query data so SAP View and formatter changes are
   // reflected on restore instead of replaying stale DOM HTML.

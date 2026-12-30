@@ -91,10 +91,12 @@ export function propertyFlagHints(p) {
 // Extract identifier-looking tokens from a free-form OData expression.
 // Good enough for cross-checking against known property names — any
 // identifier that happens to appear in the expression AND matches a
-// restricted property name flags as a likely reference.
+// restricted property name flags as a likely reference. Text values are
+// left out: `Name eq 'Plant'` does not reference the property Plant.
 export function extractIdentifiers(text) {
   if (!text) return [];
-  return (text.match(/[A-Za-z_][A-Za-z0-9_]*/g) || []);
+  const withoutTextValues = text.replace(/'(?:[^']|'')*'/g, "''");
+  return (withoutTextValues.match(/[A-Za-z_][A-Za-z0-9_]*/g) || []);
 }
 
 // Pre-flight validator for SAP View. Returns a list of human-readable

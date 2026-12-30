@@ -20,10 +20,11 @@ import { safeHtml } from './html.js';
 import { tabScope, timedInvoke } from './api.js';
 import { getActiveTab, currentDescribeInfo } from './tabs.js';
 import { showSapViewWarnings, validateQueryRestrictions } from './query.js';
+import { resetResultsArea } from './services.js';
 import { isBrowserAuthProfile, browserAuthMessage } from './auth.js';
 import { addToHistory } from './history.js';
 import { renderJson, renderResults, extractRows } from './results.js';
-import { cacheQueryResult, clearQueryResultCache } from './resultCache.js';
+import { cacheQueryResult } from './resultCache.js';
 import {
   normalizeEntityKey,
   effectiveQueryParams,
@@ -34,35 +35,57 @@ import {
 import { currentRunAs, askRunAsPassword } from './runAs.js';
 
 export function buildODataUrl(params) {
-  return buildQueryUrl(state.currentServicePath, params);
+  return buildQueryUrl(state.currentServicePath, params, serviceODataVersion(getActiveTab()));
 }
 
 // The query bar as request parameters. With a key the request reads one
 // entity: the list options keep their values in the bar but are not sent
 // (see effectiveQueryParams). `opts.skiptoken` follows a server-driven
-// next link (pager "next").
+// next link (pager "next"). Null, with the reason in the status bar, when
+// $top or $skip is no whole number: sending the request without the option
+// would read something else than the bar shows.
 export function readQueryParams(opts = {}) {
   const tab = getActiveTab();
   const value = id => document.getElementById(id).value;
+  const key = normalizeEntityKey(
+    value('qKey'),
+    currentDescribeInfo(tab),
+    state.currentEntitySet,
+    serviceODataVersion(tab),
+  );
+  for (const [id, option] of [['qTop', '$top'], ['qSkip', '$skip']]) {
+    const isWholeNumber = /^\d*$/.test(value(id).trim()) && !document.getElementById(id).validity?.badInput;
+    if (!key && !isWholeNumber) {
+      setStatus(`${option} must be a whole number, 0 or more`);
+      return null;
+    }
+  }
+  const wholeNumber = id => (value(id).trim() === '' ? null : Number(value(id)));
   return effectiveQueryParams({
     entity_set: state.currentEntitySet,
-    key: normalizeEntityKey(
-      value('qKey'),
-      currentDescribeInfo(tab),
-      state.currentEntitySet,
-      serviceODataVersion(tab),
-    ),
+    key,
     select:  value('qSelect')  || null,
     filter:  value('qFilter')  || null,
     expand:  value('qExpand')  || null,
     orderby: value('qOrderby') || null,
-    top:     parseInt(value('qTop'))  || null,
-    skip:    parseInt(value('qSkip')) || null,
+    top:     wholeNumber('qTop'),
+    skip:    wholeNumber('qSkip'),
     count:   document.getElementById('qCount').checked,
     skiptoken: opts.skiptoken || null,
   });
 }
 
+// The query fields as a new entity set starts with. The count box stays as
+// it is: it is a choice for the tab, not part of one entity's query.
+export function resetQueryFields() {
+  for (const id of ['qKey', 'qSelect', 'qFilter', 'qExpand', 'qOrderby', 'qSkip']) {
+    document.getElementById(id).value = '';
+  }
+  document.getElementById('qTop').value = '20';
+}
+
+// `opts` is set when the request follows a page: `skiptoken` for a
+// server-driven one, `page` with its position (see goToPage).
 export async function executeQuery(asJson = false, opts = {}) {
   if (!state.currentProfile || !state.currentServicePath || !state.currentEntitySet) {
     setStatus('Select a profile, service, and entity set first');
@@ -70,6 +93,7 @@ export async function executeQuery(asJson = false, opts = {}) {
   }
 
   const params = readQueryParams(opts);
+  if (!params) return;
   // Show the key as it is sent (a plain value may have been quoted).
   if (params.key) document.getElementById('qKey').value = params.key;
 
@@ -108,7 +132,7 @@ export async function executeQuery(asJson = false, opts = {}) {
 
     const elapsed = Math.round(performance.now() - queryStart);
     const tab = getActiveTab();
-    cacheQueryResult(tab, data, params, elapsed, asJson, runAs);
+    cacheQueryResult(tab, data, params, elapsed, asJson, runAs, opts.page || null);
 
     if (asJson) {
       renderJson(data);
@@ -125,10 +149,7 @@ export async function executeQuery(asJson = false, opts = {}) {
     }
   } catch (e) {
     if (!scope.active()) return;
-    hideStatsBar();
-    clearQueryResultCache(getActiveTab());
-    state.expandedDataStore = {};
-    state.lastResultRows = null;
+    resetResultsArea();
     // The "Run as" user's password is missing, or SAP refused it (and it
     // was discarded): ask for it, and run this request again once given.
     const runAsProblem = runAs ? parseRunAsError(e) : null;

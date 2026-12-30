@@ -6,6 +6,7 @@
 // this file is intentionally just glue.
 
 import { state } from './state.js';
+import { safeHtml } from './html.js';
 import { timedInvoke, updateServicePathBar, invalidateTabRequests } from './api.js';
 import {
   getActiveTab,
@@ -30,12 +31,11 @@ import {
   searchServices,
   pickService,
   selectEntity,
-  resetResultsArea,
+  leaveEntitySet,
   renderFavoritesOnlySidebar,
 } from './services.js';
 import {
   showSapViewWarnings,
-  renderSelectionFieldsBar,
   openFilterBar,
   closeFilterBar,
   resetFilterBar,
@@ -43,11 +43,8 @@ import {
   applyFilterBar,
 } from './query.js';
 import {
-  renderFioriColsButton,
-  renderFioriFilterButton,
   applyFioriFilter,
   applyFioriCols,
-  renderFioriReadinessBadge,
   openFioriReadinessModal,
   closeFioriReadinessModal,
 } from './fiori.js';
@@ -70,6 +67,7 @@ import {
   copySelectedTraceResponseBody,
 } from './trace.js';
 import {
+  clearDescribe,
   renderDescribe,
   hideDescribe,
   toggleDescribeCollapsed,
@@ -103,7 +101,7 @@ import {
   applyFilterFromTooltip,
   renderResults,
 } from './results.js';
-import { clearQueryResultCache, hasCachedQueryResult } from './resultCache.js';
+import { hasCachedQueryResult } from './resultCache.js';
 import {
   showAddProfileModal,
   showEditProfileModal,
@@ -135,11 +133,8 @@ document.getElementById('profileSelect').addEventListener('change', (e) => {
   tab.profile = profile;
   // A "Run as" user belongs to the system the tab was on.
   tab.runAs = null;
-  tab._lastDescribeInfo = null;
-  tab._lastDescribeContext = null;
   tab.servicePath = null;
   tab.serviceVersion = null;
-  tab.entitySet = null;
   tab.entitySets = [];
   tab.cachedServices = null;
   tab.catalogWarnings = null;
@@ -149,9 +144,7 @@ document.getElementById('profileSelect').addEventListener('change', (e) => {
   tab._sidebarCount = '';
   tab._serviceInput = '';
   tab._queryBarHidden = true;
-  tab._describePanelHidden = true;
   tab._statsVisible = false;
-  clearQueryResultCache(tab);
   tab._historyVisible = false;
   tab.httpTraceEntries = [];
   tab.selectedTraceId = null;
@@ -161,17 +154,14 @@ document.getElementById('profileSelect').addEventListener('change', (e) => {
   // Sync globals
   state.currentProfile = profile;
   state.currentServicePath = null;
-  state.currentEntitySet = null;
   state.entitySets = [];
   state.cachedServices = null;
   state.lastSearchQuery = null;
 
+  leaveEntitySet();
+  const hint = profile ? 'Click Search to browse services' : 'Select a profile';
   document.getElementById('entityList').innerHTML =
-    '<div class="px-4 py-8 text-center"><div class="text-ox-dim text-xs">Click Search to browse services</div></div>';
-  document.getElementById('queryBar').classList.add('hidden');
-  document.getElementById('describePanel').classList.add('hidden');
-  document.getElementById('statsBar').classList.add('hidden');
-  document.getElementById('historyPanel').classList.add('hidden');
+    safeHtml`<div class="px-4 py-8 text-center"><div class="text-ox-dim text-xs">${hint}</div></div>`;
   document.getElementById('traceInspectorPanel').classList.add('hidden');
   updateTraceToggleState(false);
   renderAnnotationBadge(null);
@@ -179,7 +169,6 @@ document.getElementById('profileSelect').addEventListener('change', (e) => {
   document.getElementById('sidebarTitle').textContent = 'Services';
   document.getElementById('sidebarCount').textContent = '';
   updateServicePathBar(null);
-  resetResultsArea();
   renderTraceSummary(tab);
   updateProfileAuthUi(profile);
   renderTabBar();
@@ -223,11 +212,7 @@ function toggleSapView() {
   if (info) {
     renderDescribe(info);
   } else {
-    // No cached describe — still hide any stale chip bar and quick-actions.
-    renderSelectionFieldsBar(null);
-    renderFioriColsButton(null);
-    renderFioriFilterButton(null);
-    renderFioriReadinessBadge(null);
+    clearDescribe();
   }
   // Results grid column order, text folding and formatting follow SAP
   // View too — re-render the cached rows in the new mode.

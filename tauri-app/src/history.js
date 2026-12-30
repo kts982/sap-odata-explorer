@@ -20,6 +20,7 @@ import { getActiveTab } from './tabs.js';
 import { executeQuery } from './executor.js';
 import { selectEntity } from './services.js';
 import { setStatus } from './status.js';
+import { isGiven } from './format.js';
 
 const MAX_UNPINNED = 50;
 const STORED_PARAMS = ['key', 'select', 'filter', 'expand', 'orderby', 'top', 'skip', 'count', 'skiptoken'];
@@ -91,8 +92,8 @@ function buildParamSummary(params) {
   if (params.filter)  parts.push(`$filter=${params.filter}`);
   if (params.expand)  parts.push(`$expand=${params.expand}`);
   if (params.orderby) parts.push(`$orderby=${params.orderby}`);
-  if (params.top)     parts.push(`$top=${params.top}`);
-  if (params.skip)    parts.push(`$skip=${params.skip}`);
+  if (isGiven(params.top))  parts.push(`$top=${params.top}`);
+  if (isGiven(params.skip)) parts.push(`$skip=${params.skip}`);
   if (params.count)   parts.push('$count');
   return parts.join(' · ') || '(no params)';
 }
@@ -167,8 +168,10 @@ export async function replayHistory(idx) {
   document.getElementById('qFilter').value  = h.params.filter  || '';
   document.getElementById('qExpand').value  = h.params.expand  || '';
   document.getElementById('qOrderby').value = h.params.orderby || '';
-  document.getElementById('qTop').value     = h.params.top     || '20';
-  document.getElementById('qSkip').value    = h.params.skip    || '';
+  // Empty when the query ran without $top. A read by key never has one, so
+  // there the usual limit stays in the bar for when the key is cleared.
+  document.getElementById('qTop').value     = h.params.key ? '20' : h.params.top ?? '';
+  document.getElementById('qSkip').value    = h.params.skip    ?? '';
   document.getElementById('qCount').checked = !!h.params.count;
   executeQuery(false, { skiptoken: h.params.skiptoken || null });
 }

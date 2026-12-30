@@ -18,6 +18,7 @@ import { invoke } from './vendor/tauri-core.js';
 import { setErrorStatus, setStatus } from './status.js';
 import { safeHtml, raw } from './html.js';
 import {
+  invalidateTabRequests,
   tabScope,
   timedInvoke,
   updateServicePathBar,
@@ -31,8 +32,11 @@ import {
 } from './auth.js';
 import { getFavorites, saveFavorites } from './favorites.js';
 import { renderAnnotationBadge } from './annotations.js';
-import { renderDescribe } from './describe.js';
+import { clearDescribe, renderDescribe } from './describe.js';
 import { clearQueryResultCache } from './resultCache.js';
+import { closeNestedPanel } from './results.js';
+import { hideStatsBar, resetQueryFields } from './executor.js';
+import { showSapViewWarnings } from './query.js';
 
 export async function loadProfiles() {
   try {
@@ -82,9 +86,14 @@ export async function loadProfiles() {
   }
 }
 
+// The results area without results, and nothing left of the last ones: no
+// stats bar, no row panel, no rows to copy or to restore with the tab.
 export function resetResultsArea() {
   state.expandedDataStore = {};
   state.lastResultRows = null;
+  clearQueryResultCache(getActiveTab());
+  hideStatsBar();
+  closeNestedPanel();
   document.getElementById('resultsArea').innerHTML = safeHtml`
     <div class="flex items-center justify-center h-full">
       <div class="text-center">
@@ -98,6 +107,26 @@ export function resetResultsArea() {
         </div>
       </div>
     </div>`;
+}
+
+// The active tab leaves its entity set, because it moves to another service
+// or profile or back to the service list. Whatever belongs to the entity set
+// goes with it, on screen, on the tab and still on its way from SAP.
+export function leaveEntitySet() {
+  const tab = getActiveTab();
+  invalidateTabRequests(tab, 'entity');
+  state.currentEntitySet = null;
+  if (tab) {
+    tab.entitySet = null;
+    tab._lastDescribeInfo = null;
+    tab._lastDescribeContext = null;
+  }
+  document.getElementById('queryBar').classList.add('hidden');
+  document.getElementById('historyPanel').classList.add('hidden');
+  resetQueryFields();
+  clearDescribe();
+  showSapViewWarnings([]);
+  resetResultsArea();
 }
 
 export async function loadService() {
@@ -132,12 +161,18 @@ export function hasV4CatalogFailure(warningsOrText) {
   return typeof warningsOrText === 'string' && warningsOrText.includes('V4 catalog');
 }
 
+function showServiceList(services, query, warnings) {
+  const filtered = filterServices(services, query);
+  renderServiceList(filtered, true, warnings);
+  setStatus(`${filtered.length} service(s)${query ? ` matching '${query}'` : ''}`);
+}
+
 export async function searchServices(query) {
   if (!state.currentProfile) return;
   const tab = getActiveTab();
 
   if (tab && tab.cachedServices && tab.lastSearchQuery === (query || '')) {
-    renderServiceList(filterServices(tab.cachedServices, query), true, tab.catalogWarnings);
+    showServiceList(tab.cachedServices, query, tab.catalogWarnings);
     return;
   }
 
@@ -168,13 +203,12 @@ export async function searchServices(query) {
     state.lastSearchQuery = query || '';
     if (tab) tab.lastSearchQuery = state.lastSearchQuery;
 
-    const filtered = filterServices(state.cachedServices, query);
-    renderServiceList(filtered, true, tab ? tab.catalogWarnings : null);
-    setStatus(`${filtered.length} service(s)${query ? ` matching '${query}'` : ''}`);
+    showServiceList(state.cachedServices, query, tab ? tab.catalogWarnings : null);
   } catch (e) {
     if (!scope.active()) return;
     setErrorStatus(e);
     const message = isBrowserAuthProfile(state.currentProfile) ? browserAuthMessage(e) : String(e);
+    resetResultsArea();
     const errArea = document.getElementById('resultsArea');
     if (hasV4CatalogFailure(String(e))) {
       // Both catalogs failed — Rust concatenated the warnings into the error
@@ -290,9 +324,17 @@ export function renderServiceList(services, saveState = true, warnings = null) {
   const showV4Hint = hasV4CatalogFailure(warnings ?? (tab ? tab.catalogWarnings : null));
 
   if (saveState) {
+    // Also stops a service that is still loading from replacing the list.
+    invalidateTabRequests(tab);
+    leaveEntitySet();
     state.currentServicePath = null;
-    state.currentEntitySet = null;
-    if (tab) { tab.servicePath = null; tab.entitySet = null; }
+    if (tab) {
+      tab.servicePath = null;
+      tab.serviceVersion = null;
+      tab.annotationSummary = null;
+    }
+    updateServicePathBar(tab);
+    renderAnnotationBadge(null);
   }
 
   document.getElementById('sidebarTitle').textContent = 'Services';
@@ -344,15 +386,6 @@ export function renderServiceList(services, saveState = true, warnings = null) {
 
   if (showV4Hint) renderV4HintFooter(list);
 
-  if (saveState) {
-    document.getElementById('queryBar').classList.add('hidden');
-    document.getElementById('describePanel').classList.add('hidden');
-    document.getElementById('statsBar').classList.add('hidden');
-    document.getElementById('historyPanel').classList.add('hidden');
-    resetResultsArea();
-    clearQueryResultCache(tab);
-  }
-
   // Persist sidebar HTML to tab
   if (tab) {
     tab._sidebarTitle = 'Services';
@@ -394,22 +427,27 @@ export async function resolveAndLoadService(input, versionHint) {
       if (!scope.active()) return;
     }
 
-    state.currentServicePath = path;
+    setStatus(`Loading entities...`);
+    const response = await timedInvoke('get_entities', {
+      profileName: state.currentProfile,
+      servicePath: path,
+    });
+    if (!scope.active()) return;
+
+    // The tab moves to the service now that it is loaded, and all at once:
+    // until here, and if the load fails, the service it had stays usable.
+    leaveEntitySet();
     const tab = getActiveTab();
+    state.currentServicePath = path;
     if (tab) {
       tab.servicePath = path;
-      tab.serviceVersion = versionHint || null;
+      // $metadata knows the version; a catalog entry only claims one. It
+      // drives filter-literal syntax and the path badge.
+      tab.serviceVersion = response.odata_version || versionHint || null;
       tab.title = path.split('/').filter(Boolean).pop() || path;
       renderTabBar();
     }
     updateServicePathBar(tab);
-
-    setStatus(`Loading entities...`);
-    const response = await timedInvoke('get_entities', {
-      profileName: state.currentProfile,
-      servicePath: state.currentServicePath,
-    });
-    if (!scope.active()) return;
 
     // Drop SAP V4 system entities. The `SAP__` and `__` double-underscore
     // prefixes are reserved by the V4 framework for tooling-level entries
@@ -424,22 +462,15 @@ export async function resolveAndLoadService(input, versionHint) {
     if (tab) {
       tab.entitySets = entities;
       tab.annotationSummary = summary;
-      // Authoritative version from $metadata (pasted paths have no
-      // catalog hint). Drives filter-literal syntax and the path badge.
-      if (response.odata_version) {
-        tab.serviceVersion = response.odata_version;
-        updateServicePathBar(tab);
-      }
     }
     renderEntityList(entities);
     renderAnnotationBadge(summary);
     setStatus(`${entities.length} entity set(s)`);
-    resetResultsArea();
-    clearQueryResultCache(tab);
   } catch (e) {
     if (!scope.active()) return;
     setErrorStatus(e);
     const message = isBrowserAuthProfile(state.currentProfile) ? browserAuthMessage(e) : String(e);
+    resetResultsArea();
     document.getElementById('resultsArea').innerHTML =
       safeHtml`<div class="p-4 text-ox-red text-sm whitespace-pre-wrap">${message}</div>`;
   }
@@ -495,16 +526,9 @@ export async function selectEntity(entitySetName, element) {
   document.getElementById('queryBar').classList.remove('hidden');
   document.getElementById('queryEntitySet').textContent = entitySetName;
 
-  document.getElementById('qKey').value = '';
-  document.getElementById('qSelect').value = '';
-  document.getElementById('qFilter').value = '';
-  document.getElementById('qExpand').value = '';
-  document.getElementById('qOrderby').value = '';
-  document.getElementById('qTop').value = '20';
-  document.getElementById('qSkip').value = '';
-  document.getElementById('statsBar').classList.add('hidden');
+  resetQueryFields();
   document.getElementById('historyPanel').classList.add('hidden');
-  clearQueryResultCache(tab);
+  showSapViewWarnings([]);
   resetResultsArea();
 
   setStatus(`Describing ${entitySetName}...`);
@@ -521,6 +545,8 @@ export async function selectEntity(entitySetName, element) {
     setStatus(`${entitySetName} — ${info.properties.length} props, ${info.nav_properties.length} navs`);
   } catch (e) {
     if (!scope.active()) return;
+    // The panel still shows the entity set described before.
+    clearDescribe();
     setStatus('Error: ' + e);
   }
 }

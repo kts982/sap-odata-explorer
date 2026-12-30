@@ -101,7 +101,7 @@ check(
 );
 
 // Paging + export helpers (stats bar).
-const { extractTotalCount, nextSkiptoken, pagingInfo, toDelimited } = await import(
+const { extractTotalCount, nextLinkPosition, pagingInfo, toDelimited } = await import(
   `file://${FORMAT_MODULE.replace(/\\/g, '/')}`
 );
 const v4Page = {
@@ -112,17 +112,31 @@ const v4Page = {
 check('V4 total', extractTotalCount(v4Page), 253);
 check('V2 total (string __count)', extractTotalCount({ d: { __count: '11916', results: [] } }), 11916);
 check('no total', extractTotalCount({ value: [] }), null);
-check('V4 next-link skiptoken', nextSkiptoken(v4Page), '100');
-check('V2 __next skiptoken', nextSkiptoken({ d: { __next: "https://h/sap/opu/odata/sap/S/Set?$skiptoken='A%2C1'" } }), "'A,1'");
-check('no next link', nextSkiptoken({ value: [] }), null);
-const p1 = pagingInfo({ '@odata.count': 45, value: [] }, { top: 20, skip: null }, 20);
-check('page 1 of 45: next skips 20, no prev', [p1.nextSkip, p1.prevSkip, p1.hasMore], [20, null, true]);
-const p3 = pagingInfo({ '@odata.count': 45, value: [] }, { top: 20, skip: 40 }, 5);
-check('last page: no next, prev 20', [p3.nextSkip, p3.prevSkip, p3.hasMore], [null, 20, false]);
-const pNoCount = pagingInfo({ value: [] }, { top: 20, skip: null }, 20);
-check('full page without count: assume more', pNoCount.hasMore, true);
+check('V4 next link: skiptoken', nextLinkPosition(v4Page), { skiptoken: '100', skip: null });
+check('V2 __next: skiptoken decoded', nextLinkPosition({ d: { __next: "https://h/sap/opu/odata/sap/S/Set?$skiptoken='A%2C1'" } }), { skiptoken: "'A,1'", skip: null });
+check('next link with $skip', nextLinkPosition({ '@odata.nextLink': 'Set?$top=5&%24skip=15' }), { skiptoken: null, skip: 15 });
+check('no next link', nextLinkPosition({ value: [] }), null);
+
+// Position of a page as [skip, skiptoken, offset], null when there is none.
+const at = page => page && [page.skip, page.skiptoken, page.offset];
+const counted = n => ({ '@odata.count': n, value: [] });
+const p1 = pagingInfo(counted(45), { top: 20, skip: null }, 20);
+check('page 1 of 45: next skips 20, no prev', [at(p1.next), at(p1.prev)], [[20, null, 20], null]);
+const p3 = pagingInfo(counted(45), { top: 20, skip: 40 }, 5);
+check('last page: no next, prev 20', [at(p3.next), at(p3.prev)], [null, [20, null, 20]]);
+check('full page without count: assume more', at(pagingInfo({ value: [] }, { top: 20, skip: null }, 20).next), [20, null, 20]);
+check('no $top, no count, no next link: everything is here', pagingInfo({ value: [] }, { top: null }, 20).next, null);
+check('fewer rows than $top: next continues after the last row', at(pagingInfo(counted(60), { top: 20, skip: 10 }, 10).next), [20, null, 20]);
+check('$top=0 with a count: nothing to page through', pagingInfo(counted(728), { top: 0 }, 0).next, null);
+check('next link without a position: after the last row', at(pagingInfo({ '@odata.nextLink': 'Set?page=2', value: [] }, { top: null }, 10).next), [10, null, 10]);
 const pToken = pagingInfo(v4Page, { top: null, skip: null, skiptoken: '100' }, 100);
-check('server-driven: next by skiptoken, offset from numeric token', [pToken.nextSkiptoken, pToken.offset, pToken.prevSkip], ['100', 100, 0]);
+check('server-driven: next by skiptoken, offset from numeric token', [at(pToken.next), pToken.offset, at(pToken.prev)], [[null, '100', 200], 100, [0, null, 0]]);
+const pOpaque = pagingInfo(counted(45), { top: 20, skiptoken: 'AA' }, 20);
+check('token that is no row number, on its own: position unknown', [pOpaque.offset, pOpaque.next, pOpaque.prev], [null, null, null]);
+const pTrail = pagingInfo(counted(45), { top: 20, skiptoken: 'BB' }, 5, {
+  offset: 40, trail: [{ skip: null, skiptoken: null, offset: 0 }, { skip: null, skiptoken: 'AA', offset: 20 }],
+});
+check('… reached with next: prev is the page before', [pTrail.offset, at(pTrail.prev), pTrail.prev.trail.length], [40, [null, 'AA', 20], 1]);
 check(
   'TSV: header, nulls, nested JSON, quoting',
   toDelimited(
@@ -242,6 +256,21 @@ check(
   'copy URL: list read',
   buildQueryUrl('/sap/opu/odata/sap/ZSRV', { entity_set: 'Orders', key: null, filter: "Status eq 'OPEN'", top: 5 }),
   "/sap/opu/odata/sap/ZSRV/Orders?$filter=Status%20eq%20'OPEN'&$top=5",
+);
+check(
+  'copy URL: $top=0 and count, V4',
+  buildQueryUrl('/sap/opu/odata4/x/0001', { entity_set: 'Orders', top: 0, skip: null, count: true }, 'V4'),
+  '/sap/opu/odata4/x/0001/Orders?$top=0&$count=true',
+);
+check(
+  'copy URL: count, V2',
+  buildQueryUrl('/sap/opu/odata/sap/ZSRV', { entity_set: 'Orders', count: true }, 'V2'),
+  '/sap/opu/odata/sap/ZSRV/Orders?$inlinecount=allpages',
+);
+check(
+  'copy CLI: $top=0 and count',
+  buildCliCommand('DEV', '/sap/opu/odata/sap/ZSRV', { entity_set: 'Orders', top: 0, count: true }),
+  'sap-odata -p DEV -s /sap/opu/odata/sap/ZSRV run Orders --top 0 --count',
 );
 check('copy URL: no service', buildQueryUrl(null, listParams), '');
 check(

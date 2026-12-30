@@ -13,10 +13,10 @@
 import { state } from './state.js';
 import { invoke } from './vendor/tauri-core.js';
 import { setStatus } from './status.js';
-import { timedInvoke, updateServicePathBar } from './api.js';
+import { timedInvoke } from './api.js';
 import { safeHtml } from './html.js';
 import { getActiveTab } from './tabs.js';
-import { resetResultsArea, loadProfiles } from './services.js';
+import { loadProfiles } from './services.js';
 import { clearTraceState } from './trace.js';
 import { updateRunAsUi } from './runAs.js';
 
@@ -160,19 +160,14 @@ export async function removeCurrentProfile() {
   }
   try {
     const msg = await invoke('remove_profile', { name });
-    setStatus(msg);
-    clearTraceState(getActiveTab());
-    // Reset UI state
-    state.currentProfile = null;
-    state.cachedServices = null;
-    document.getElementById('profileSelect').value = '';
-    document.getElementById('entityList').innerHTML =
-      '<div class="px-4 py-8 text-center"><div class="text-ox-dim text-xs">Select a profile</div></div>';
-    updateProfileAuthUi(null);
-    updateServicePathBar(null);
-    resetResultsArea();
-    // Refresh dropdown
+    // The tab goes back to "no profile" the way it does from the dropdown.
+    if (state.currentProfile === name) {
+      const select = document.getElementById('profileSelect');
+      select.value = '';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     await loadProfiles();
+    setStatus(msg);
   } catch (e) {
     setStatus('Remove failed: ' + e);
   }
