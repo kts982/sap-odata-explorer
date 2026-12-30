@@ -30,6 +30,8 @@ import { closeNestedPanel, renderJson, renderResults } from './results.js';
 import { resetQueryFields } from './executor.js';
 import { showSapViewWarnings } from './query.js';
 import { hasCachedQueryResult } from './resultCache.js';
+import { comparedUsers } from './runAs.js';
+import { renderComparison } from './compareView.js';
 
 export function createTab(opts = {}) {
   const id = 'tab_' + Date.now() + '_' + Math.random().toString(36).slice(2);
@@ -44,6 +46,9 @@ export function createTab(opts = {}) {
     // "Run as": another user for this tab's data requests (name only —
     // the password never leaves the backend). null = the profile's user.
     runAs: null,
+    // A comparison: Run sends the query as this tab's user and as
+    // `compare.user` (null = the profile's user). null = no comparison.
+    compare: null,
     entitySets: [],
     cachedServices: null,
     catalogWarnings: null,
@@ -145,11 +150,17 @@ export function renderTabBar() {
     closeEl.dataset.tabId = tab.id;
 
     el.appendChild(titleEl);
-    if (tab.runAs) {
+    if (tab.runAs || tab.compare) {
       const runAsEl = document.createElement('span');
       runAsEl.className = 'tab-run-as';
-      runAsEl.textContent = tab.runAs;
-      runAsEl.title = `Data requests in this tab run as ${tab.runAs}`;
+      if (tab.compare) {
+        const [a, b] = comparedUsers(tab).map(u => u.label);
+        runAsEl.textContent = `⇄ ${b}`;
+        runAsEl.title = `This tab compares what ${a} and ${b} get`;
+      } else {
+        runAsEl.textContent = tab.runAs;
+        runAsEl.title = `Data requests in this tab run as ${tab.runAs}`;
+      }
       el.appendChild(runAsEl);
     }
     if (state.tabs.length > 1) el.appendChild(closeEl);
@@ -299,7 +310,9 @@ export function restoreTabUI() {
 
   // Results. Prefer raw query data so SAP View and formatter changes are
   // reflected on restore instead of replaying stale DOM HTML.
-  if (hasResultCache) {
+  if (tab._comparison) {
+    renderComparison(tab);
+  } else if (hasResultCache) {
     if (tab._lastQueryAsJson) {
       renderJson(tab._lastQueryData);
     } else {

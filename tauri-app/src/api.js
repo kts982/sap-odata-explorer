@@ -109,6 +109,36 @@ export async function timedInvoke(cmd, args) {
   }
 }
 
+// The same command once per user, at the same time. `calls` = [{ user, args }]
+// with the user's display name. Never throws: returns one answer per call,
+// in that order, { data, elapsed } or { error, elapsed }. The tab's trace
+// holds the requests of all of them, each entry with its `user`.
+export async function invokePerUser(cmd, calls) {
+  showSpinner();
+  const start = performance.now();
+  const receiveTrace = traceReceiver();
+  const answers = await Promise.all(calls.map(async ({ user, args }) => {
+    const sent = performance.now();
+    const answer = (result, trace) => ({
+      ...result,
+      elapsed: Math.round(performance.now() - sent),
+      trace: (trace || []).map(entry => ({ ...entry, user })),
+    });
+    try {
+      const { data, trace } = await invoke(cmd, args);
+      return answer({ data }, trace);
+    } catch (err) {
+      const isCommandError = err && typeof err === 'object' && 'message' in err;
+      return answer({ error: isCommandError ? err.message : String(err) }, isCommandError ? err.trace : []);
+    }
+  }));
+  hideSpinner();
+  setTime(Math.round(performance.now() - start));
+  // Every client numbers its requests from 1.
+  receiveTrace(answers.flatMap(a => a.trace).map((entry, i) => ({ ...entry, id: i + 1 })));
+  return answers.map(({ trace, ...answer }) => answer);
+}
+
 function applyTraceToTab(tabId, trace) {
   const tab = getTab(tabId);
   if (!tab) return;

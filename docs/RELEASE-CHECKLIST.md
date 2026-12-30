@@ -37,7 +37,7 @@ Run from `tauri-app/`:
 npm run css
 ```
 
-`cargo clippy --workspace --all-targets -- -D warnings`, the MSRV check (core + CLI on Rust 1.88), `scripts/test-safe-html.mjs` (the parser-vs-renderer escaping contract), `scripts/test-odata-literals.mjs` (V2/V4 filter-literal formatting), `scripts/test-query-suggest.mjs` (query-bar autocomplete) and `scripts/test-app-state.mjs` (frontend behaviour) all run in CI as hard gates.
+`cargo clippy --workspace --all-targets -- -D warnings`, the MSRV check (core + CLI on Rust 1.88), `scripts/test-safe-html.mjs` (the parser-vs-renderer escaping contract), `scripts/test-odata-literals.mjs` (V2/V4 filter-literal formatting), `scripts/test-query-suggest.mjs` (query-bar autocomplete), `scripts/test-compare.mjs` (matching the answers of two users) and `scripts/test-app-state.mjs` (frontend behaviour) all run in CI as hard gates.
 
 ## Desktop security
 

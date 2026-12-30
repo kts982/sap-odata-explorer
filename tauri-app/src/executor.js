@@ -32,7 +32,8 @@ import {
   serviceODataVersion,
   parseRunAsError,
 } from './format.js';
-import { currentRunAs, askRunAsPassword } from './runAs.js';
+import { currentCompare, currentRunAs, askRunAsPassword, refusedPasswordNote, userLabel } from './runAs.js';
+import { runComparison } from './compareRun.js';
 
 export function buildODataUrl(params) {
   return buildQueryUrl(state.currentServicePath, params, serviceODataVersion(getActiveTab()));
@@ -113,6 +114,12 @@ export async function executeQuery(asJson = false, opts = {}) {
     showSapViewWarnings([]);
   }
 
+  // JSON shows one answer: the one of the tab's own user.
+  if (currentCompare() && !asJson) {
+    await runComparison(params);
+    return;
+  }
+
   setStatus(params.key
     ? `Reading ${state.currentEntitySet}(${params.key})...`
     : `Querying ${state.currentEntitySet}...`);
@@ -137,6 +144,7 @@ export async function executeQuery(asJson = false, opts = {}) {
     if (asJson) {
       renderJson(data);
       hideStatsBar();
+      if (currentCompare()) setStatus(`JSON as ${userLabel(runAs)} gets it. Run compares the two users.`);
     } else {
       renderResults(data, elapsed, params);
     }
@@ -160,12 +168,7 @@ export async function executeQuery(asJson = false, opts = {}) {
       document.getElementById('resultsArea').innerHTML = refused
         ? safeHtml`<div class="p-4 text-ox-red text-sm whitespace-pre-wrap">${runAsProblem.text}</div>`
         : safeHtml`<div class="p-4 text-ox-amber text-sm whitespace-pre-wrap">${runAsProblem.text}</div>`;
-      // The popover can cover the results area: its note has to say on
-      // its own that the refused password is gone.
-      const note = refused
-        ? `${firstLine} The password was discarded so that it is not sent a second time.`
-        : firstLine;
-      askRunAsPassword(runAs, note, () => executeQuery(asJson, opts));
+      askRunAsPassword(runAs, refusedPasswordNote(runAsProblem), () => executeQuery(asJson, opts));
       return;
     }
     // The backend's message already starts with "Query error:". The status

@@ -76,6 +76,7 @@ class FakeElement {
     this.attributes = {};
     this.children = [];
     this.parentNode = null;
+    this.container = null;
     this.listeners = {};
     this.id = '';
     this.text = '';
@@ -107,6 +108,9 @@ class FakeElement {
     else this.attributes[name] = String(value);
   }
   removeAttribute(name) { delete this.attributes[name]; }
+  // For an element of index.html, the closest element around it that has an
+  // id (`container`): only those exist here.
+  get parentElement() { return this.parentNode || this.container || (this === document.body ? null : document.body); }
   appendChild(child) { child.remove(); child.parentNode = this; this.children.push(child); return child; }
   insertBefore(child, before) {
     child.remove();
@@ -132,7 +136,7 @@ class FakeElement {
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   dispatch(type, init = {}) {
     const path = [];
-    for (let el = this; el; el = el.parentNode) path.push(el);
+    for (let el = this; el; el = el.parentNode || el.container) path.push(el);
     let stopped = false;
     const event = {
       type,
@@ -157,11 +161,19 @@ class FakeElement {
   getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
 }
 
+const VOID_TAGS = new Set(['input', 'br', 'hr', 'img', 'link', 'meta', 'path', 'circle', 'line', 'rect', 'polyline']);
+
 function elementsOf(html) {
   const byId = new Map();
-  const tagRe = /<([a-zA-Z][\w-]*)((?:\s+[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)\s*\/?>/g;
+  const open = [];
+  const tagRe = /<(\/?[a-zA-Z][\w-]*)((?:\s+[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)\s*\/?>/g;
   const attrRe = /([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g;
   for (const [, tag, attrs] of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(tagRe)) {
+    if (tag.startsWith('/')) {
+      const at = open.map(o => o.tag).lastIndexOf(tag.slice(1).toLowerCase());
+      if (at >= 0) open.length = at;
+      continue;
+    }
     const el = new FakeElement(tag);
     for (const [, name, dq, sq] of attrs.matchAll(attrRe)) {
       const value = dq ?? sq ?? '';
@@ -169,7 +181,11 @@ function elementsOf(html) {
       if (name === 'value') el.value = value;
       if (name === 'checked') el.checked = true;
     }
-    if (el.id) byId.set(el.id, el);
+    if (el.id) {
+      byId.set(el.id, el);
+      el.container = open.findLast(o => o.el.id)?.el || null;
+    }
+    if (!VOID_TAGS.has(tag.toLowerCase())) open.push({ tag: tag.toLowerCase(), el });
   }
   return byId;
 }
@@ -253,8 +269,11 @@ export async function click(id) {
 }
 
 // A click on rendered markup carrying `data-action` (and more data-*).
-export async function clickAction(action, data = {}) {
+// `within` = the id of the element that holds the markup, where it matters
+// that the click is inside it.
+export async function clickAction(action, data = {}, within = null) {
   const target = new FakeElement('button');
+  target.container = within && document.getElementById(within);
   target.dataset = { action, ...Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)])) };
   target.click();
   await settle();

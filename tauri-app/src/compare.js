@@ -105,8 +105,9 @@ export function answerIsComplete(data, params, rowCount) {
 
 // Match the rows of two answers. Returns null when they cannot be matched,
 // else
-//   rows     — in the order of `a`; a row only `b` has follows the row it
-//              followed there. Each { a, b, status, fields, verdict }:
+//   rows     — in the order of `a`. Between two rows both have, first those
+//              only `a` has, then those only `b` has. Each
+//              { a, b, status, fields, verdict }:
 //     status  — 'same' | 'different' | 'a' | 'b' (only that side has it)
 //     fields  — the names of the differing fields
 //     verdict — for a row of one side: 'missing' (the other user does not
@@ -125,7 +126,7 @@ export function compareRows(rowsA, rowsB, keys, complete) {
   const inA = new Set(a.ids);
   const indexInB = new Map(b.ids.map((id, i) => [id, i]));
 
-  // Rows only `b` has, by the row of `a` they follow ('' = before the first).
+  // Rows only `b` has, by the matched row they follow (null = none).
   const onlyB = new Map([[null, []]]);
   let anchor = null;
   rowsB.forEach((row, i) => {
@@ -137,14 +138,18 @@ export function compareRows(rowsA, rowsB, keys, complete) {
     }
   });
 
-  const rows = [...onlyB.get(null)];
+  const rows = [];
+  let waiting = onlyB.get(null);
   rowsA.forEach((row, i) => {
     const other = indexInB.get(a.ids[i]);
-    rows.push(other === undefined
-      ? { a: row, b: null, status: 'a', fields: [], verdict: complete.b ? 'missing' : null }
-      : matched(row, rowsB[other], null));
-    rows.push(...(onlyB.get(a.ids[i]) || []));
+    if (other === undefined) {
+      rows.push({ a: row, b: null, status: 'a', fields: [], verdict: complete.b ? 'missing' : null });
+      return;
+    }
+    rows.push(...waiting, matched(row, rowsB[other], null));
+    waiting = onlyB.get(a.ids[i]);
   });
+  rows.push(...waiting);
   return { rows, repeated: a.repeated + b.repeated, matchedBy: identity ? identity.kind : null };
 }
 
@@ -238,8 +243,12 @@ export function judgeByKey(rows, keys, answers, more = { a: false, b: false }) {
 
 // ── Columns ──
 
-// The columns to show for `rows`: the data fields of both sides in the
-// order they arrive in, then the system fields that differ somewhere. With
+// V2 sends a link in place of a navigation property that was not expanded.
+const isDeferred = value => !!value && typeof value === 'object' && '__deferred' in value;
+
+// The columns to show for `rows`: the key, which says what is compared, the
+// other data fields of both sides in the order they arrive in, then the
+// system fields that differ somewhere. With
 // `onlyDifferences`, the key and the fields that differ: an entity with a
 // hundred columns hides one changed value.
 export function comparisonColumns(rows, keys, onlyDifferences = false) {
@@ -249,15 +258,15 @@ export function comparisonColumns(rows, keys, onlyDifferences = false) {
   for (const row of rows) {
     for (const side of [row.a, row.b]) {
       for (const name of side ? Object.keys(side) : []) {
-        if (isBookkeeping(name)) continue;
+        if (isBookkeeping(name) || isDeferred(side[name])) continue;
         if (!isSystemField(name)) data.add(name);
         else if (differing.has(name)) system.add(name);
       }
     }
   }
-  const all = [...data, ...system];
-  if (!onlyDifferences) return all;
-  return all.filter(name => differing.has(name) || (keys || []).includes(name));
+  const keyFields = (keys || []).filter(k => data.delete(k));
+  const others = [...data, ...system];
+  return [...keyFields, ...(onlyDifferences ? others.filter(name => differing.has(name)) : others)];
 }
 
 // The compared rows as flat records for "copy TSV / CSV": one line per row

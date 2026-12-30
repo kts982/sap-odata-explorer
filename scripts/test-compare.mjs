@@ -96,7 +96,7 @@ test('identity: rows that repeat a key are matched in order and reported', () =>
     [order('1', { Pos: 1 }), order('1', { Pos: 3 }), order('1', { Pos: 4 })],
     ['ID'], COMPLETE,
   );
-  assert.equal(outline(result), '1= 1! 1> 2<');
+  assert.equal(outline(result), '1= 1! 2< 1>');
   assert.equal(result.repeated, 3);
 });
 
@@ -104,7 +104,7 @@ test('identity: rows that repeat a key are matched in order and reported', () =>
 
 test('matching: keeps the order of the first user and slots in the rows of the second', () => {
   const result = compareRows(orders('2', '3', '5'), orders('1', '2', '4', '5', '6'), ['ID'], COMPLETE);
-  assert.equal(outline(result), '1> 2= 4> 3< 5= 6>');
+  assert.equal(outline(result), '1> 2= 3< 4> 5= 6>');
   assert.deepEqual(countByStatus(result.rows), { all: 6, same: 2, different: 0, a: 1, b: 3, open: 0 });
 });
 
@@ -126,7 +126,7 @@ test('pages: a row missing from the other page is no verdict', () => {
 
 test('pages: a complete answer of the one user settles the rows of the other', () => {
   const result = compareRows(orders('1', '2', '3'), orders('2', '9'), ['ID'], { a: false, b: true });
-  assert.equal(outline(result), '1< 2= 9>? 3<');
+  assert.equal(outline(result), '1< 2= 3< 9>?');
 });
 
 test('complete: only with the total, or an empty answer', () => {
@@ -224,6 +224,16 @@ test('columns: of both sides, and only what differs beside the key', () => {
   const { rows } = compareRows([{ ID: '1', A: 1, B: 1 }], [{ ID: '1', A: 1, B: 2, C: 3 }], ['ID'], COMPLETE);
   assert.deepEqual(comparisonColumns(rows, ['ID']), ['ID', 'A', 'B', 'C']);
   assert.deepEqual(comparisonColumns(rows, ['ID'], true), ['ID', 'B', 'C']);
+});
+
+test('columns: a navigation that was not expanded is no column', () => {
+  const row = { ID: '1', to_Items: { __deferred: { uri: 'x' } }, to_Supplier: { ID: 'S' } };
+  assert.deepEqual(comparisonColumns(compareRows([row], [row], ['ID'], COMPLETE).rows, ['ID']), ['ID', 'to_Supplier']);
+});
+
+test('columns: the key comes first', () => {
+  const { rows } = compareRows([{ Amount: 1, Pos: 1, ID: '1' }], [{ Amount: 1, Pos: 1, ID: '1' }], ['ID', 'Pos'], COMPLETE);
+  assert.deepEqual(comparisonColumns(rows, ['ID', 'Pos']), ['ID', 'Pos', 'Amount']);
 });
 
 test('copy: one line for equal rows, one per user where they differ', () => {

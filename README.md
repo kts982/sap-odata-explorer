@@ -43,6 +43,7 @@ This project is aimed at a narrower problem: understand a real SAP OData service
 - **Connection profiles** — save SAP systems and store Basic-auth passwords in the OS keyring
 - **Three auth modes** — basic auth, Windows SSO (SPNEGO), and browser SSO
 - **Run as another user** — send one tab's data requests with a business user's logon to see what that user gets, on the same profile: no second profile per test user, and the tab is marked while it is on
+- **Compare two users** — Run sends the same query as both and shows one grid, matched by key: the rows only one of them gets, the values that differ, and what a RAP service allows each of them to do with a row
 - **Service aliases** — use short names for long service paths
 - **Auto resolution** — type `API_WAREHOUSE_2` and resolve it from the catalog
 - **Tabs** — keep multiple independent workspaces open, each with its own profile, service, and trace

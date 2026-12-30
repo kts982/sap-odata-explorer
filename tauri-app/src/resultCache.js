@@ -10,6 +10,7 @@
 // (see pagingInfo in format.js).
 export function cacheQueryResult(tab, data, params, elapsedMs, asJson, runAs = null, page = null) {
   if (!tab) return;
+  tab._comparison = null;
   tab._lastQueryData = data;
   tab._lastQueryRunAs = runAs || null;
   tab._lastQueryParams = params ? { ...params } : null;
@@ -21,6 +22,7 @@ export function cacheQueryResult(tab, data, params, elapsedMs, asJson, runAs = n
 
 export function clearQueryResultCache(tab) {
   if (!tab) return;
+  tab._comparison = null;
   tab._lastQueryData = undefined;
   tab._lastQueryParams = undefined;
   tab._lastQueryPage = undefined;

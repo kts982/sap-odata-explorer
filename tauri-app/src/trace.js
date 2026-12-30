@@ -80,6 +80,11 @@ function traceStatusLabel(entry) {
   return 'OPEN';
 }
 
+// Set for the requests of a comparison, which go out as two users.
+function traceUser(entry) {
+  return entry.user ? safeHtml`<span class="text-ox-amber font-mono text-[11px]">as ${entry.user}</span>` : '';
+}
+
 function compactTraceUrl(url) {
   try {
     const parsed = new URL(url);
@@ -153,6 +158,7 @@ function renderTraceList(tab) {
           <span class="trace-pill">${entry.method}</span>
           <span class="trace-pill${statusCls}">${traceStatusLabel(entry)}</span>
           <span>${entry.duration_ms}ms</span>
+          ${raw(traceUser(entry))}
         </div>
         <div class="trace-url">${compactTraceUrl(entry.url)}</div>
         <div class="trace-meta">${traceOutcomeLabel(entry)}</div>
@@ -229,6 +235,7 @@ export function renderTraceDetail(tab) {
         <span class="trace-pill">${entry.method}</span>
         <span class="trace-pill${statusCls}">${traceStatusLabel(entry)}</span>
         <span class="trace-meta">${entry.duration_ms}ms</span>
+        ${raw(traceUser(entry))}
       </div>
       <div class="trace-url">${entry.url}</div>
     </div>
