@@ -738,7 +738,9 @@ async fn main() -> Result<()> {
                     *skip,
                     key.clone(),
                     *count,
-                    Some(version_from_service_path(&svc)),
+                    // `build` sends no request, so $metadata can't settle
+                    // the version of a path outside SAP's convention.
+                    Some(ODataVersion::from_service_path(&svc).unwrap_or(ODataVersion::V2)),
                 );
                 let full_url = format!("{}/{}", svc.trim_end_matches('/'), query.build());
                 if cli.json {
@@ -761,10 +763,6 @@ async fn main() -> Result<()> {
                 count,
             } => {
                 let svc = require_service()?;
-                let meta = sap_client
-                    .fetch_metadata(&svc)
-                    .await
-                    .context("failed to fetch metadata")?;
                 let combined = combine_filter_with_in(filter.clone(), in_values)?;
                 let query = build_query(
                     entity_set,
@@ -776,8 +774,12 @@ async fn main() -> Result<()> {
                     *skip,
                     key.clone(),
                     *count,
-                    Some(meta.version),
+                    None,
                 );
+                let query = sap_client
+                    .with_version(&svc, query)
+                    .await
+                    .context("failed to fetch metadata")?;
                 cmd_run(&sap_client, &svc, &query, cli.json).await
             }
             Commands::Metadata => {
@@ -1944,18 +1946,6 @@ fn combine_filter_with_in(filter: Option<String>, in_values: &[String]) -> Resul
         Some(f) => format!("({f}) and {in_expr}"),
         None => in_expr,
     }))
-}
-
-/// OData version implied by an SAP service path (`/sap/opu/odata4/…` is
-/// V4). `build` sends no request, so it can't read `$metadata`; the path
-/// convention decides version-specific syntax such as `$count=true` (V4)
-/// vs `$inlinecount=allpages` (V2).
-fn version_from_service_path(path: &str) -> ODataVersion {
-    if path.contains("/odata4/") {
-        ODataVersion::V4
-    } else {
-        ODataVersion::V2
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -146,6 +146,12 @@ impl ODataQuery {
         self
     }
 
+    /// True when the request reads differently in V2 and V4 (the inline
+    /// count and the free-text search) and no version is set yet.
+    pub fn needs_version(&self) -> bool {
+        self.version.is_none() && (self.count || self.search.is_some())
+    }
+
     /// Set the $format (json or xml).
     pub fn format(mut self, fmt: &str) -> Self {
         self.format = Some(fmt.to_string());
@@ -446,5 +452,25 @@ mod tests {
         // that legitimately contain `%`.
         let q = ODataQuery::new("X").key("'A%20B'");
         assert_eq!(q.build(), "X('A%2520B')");
+    }
+
+    #[test]
+    fn only_count_and_search_need_the_version() {
+        assert!(!ODataQuery::new("X").filter("A eq 1").top(0).needs_version());
+        assert!(ODataQuery::new("X").count().needs_version());
+        assert!(ODataQuery::new("X").search("a").needs_version());
+        let known = ODataQuery::new("X").count().version(ODataVersion::V2);
+        assert!(!known.needs_version());
+    }
+
+    #[test]
+    fn version_from_sap_service_path() {
+        let v = ODataVersion::from_service_path;
+        assert_eq!(
+            v("/sap/opu/odata4/sap/zsrv/srvd/sap/zsrv/0001"),
+            Some(ODataVersion::V4)
+        );
+        assert_eq!(v("/sap/opu/odata/sap/ZSRV"), Some(ODataVersion::V2));
+        assert_eq!(v("/sap/zcustom/service"), None);
     }
 }

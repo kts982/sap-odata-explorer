@@ -21,6 +21,21 @@ pub enum ODataVersion {
     V4,
 }
 
+impl ODataVersion {
+    /// Version implied by an SAP service path: the ICF node
+    /// `/sap/opu/odata4/` serves V4, `/sap/opu/odata/` serves V2. `None`
+    /// for any other path; there only `$metadata` tells.
+    pub fn from_service_path(path: &str) -> Option<Self> {
+        if path.contains("/odata4/") {
+            Some(Self::V4)
+        } else if path.contains("/sap/opu/odata/") {
+            Some(Self::V2)
+        } else {
+            None
+        }
+    }
+}
+
 /// Parsed OData service metadata.
 #[derive(Debug, Clone, Serialize)]
 pub struct ServiceMetadata {
