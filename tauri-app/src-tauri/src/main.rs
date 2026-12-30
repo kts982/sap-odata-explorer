@@ -443,9 +443,15 @@ fn is_remembered_run_as_user(profile: &config::ConnectionProfile, user: &str) ->
         .any(|listed| config::normalize_run_as_user(listed) == user)
 }
 
+/// Held while [`save_run_as_membership`] reads, changes and writes the list.
+/// The two requests of a comparison can be refused at the same moment, and
+/// the second write would put the user back that the first one took off.
+static RUN_AS_LIST: Mutex<()> = Mutex::new(());
+
 /// Put `user` (normalized) on the profile's remembered "Run as" list, or
 /// take it off, and write the config. No write when nothing changes.
 fn save_run_as_membership(profile_name: &str, user: &str, remembered: bool) -> Result<(), String> {
+    let _list = RUN_AS_LIST.lock().unwrap_or_else(|e| e.into_inner());
     let (mut cfg, config_dir) = config::load_config().map_err(|e| format!("Config error: {e}"))?;
     let profile = cfg
         .connections
